@@ -291,18 +291,25 @@ describe('facturas hechas por fuera', () => {
     });
   });
   it('una anulada guarda la nota de crédito emitida que la anuló', () => {
-    const anulada = comprobanteAnuladoDe({
-      ...c,
-      notas: [
-        { estado: 'RECHAZADO', id: 'n0', tipo: 'NOTA_CREDITO_C', numero: 3 },
-        { estado: 'EMITIDO', id: 'n1', tipo: 'NOTA_CREDITO_C', numero: 4 },
-      ],
-    });
+    const anulada = comprobanteAnuladoDe(
+      {
+        ...c,
+        fechaEmision: '2026-12-01',
+        notas: [
+          { estado: 'RECHAZADO', id: 'n0', tipo: 'NOTA_CREDITO_C', numero: 3 },
+          { estado: 'EMITIDO', id: 'n1', tipo: 'NOTA_CREDITO_C', numero: 4 },
+        ],
+      },
+      { id: 'n1', fechaEmision: '2026-12-03', importes: { total: '3057600' } },
+    );
     expect(anulada.comprobanteId).toBe('f1');
+    expect(anulada.fecha).toBe('2026-12-01');
     expect(anulada.notaCredito).toEqual({
       comprobanteId: 'n1',
       tipo: 'NOTA_CREDITO_C',
       numero: '00001-00000004',
+      fecha: '2026-12-03',
+      total: 3057600,
     });
     expect(comprobanteAnuladoDe({ ...c, estado: 'ANULADO' }).notaCredito).toBe(
       null,

@@ -50,11 +50,15 @@ export interface CcComprobantePrevio {
 
 /** Factura del cargo anulada con una nota de crédito: ya no lo cubre, pero queda a la vista. */
 export interface CcComprobanteAnulado extends CcComprobantePrevio {
+  /** Fecha de emisión (yyyy-MM-dd). */
+  fecha: string | null;
   notaCredito: {
     comprobanteId: string;
     tipo: string | null;
     /** "00001-00000012". */
     numero: string | null;
+    fecha: string | null;
+    total: number | null;
   } | null;
 }
 

@@ -62,6 +62,7 @@ import {
   facturaVigente,
   lineasDelComprobante,
   mesesCerrados,
+  notaQueAnula,
   netoDeTotal,
   numeroDeComprobante,
   proximoVencimientoSinImputar,
@@ -1730,8 +1731,18 @@ export class CuentaCorrienteService {
         continue;
       }
       const c = await this.comprobanteDelFacturador(p.comprobanteId, email);
-      if (facturaSinAnular(c)) previos.push(comprobantePrevioDe(c));
-      else anuladas.push(comprobanteAnuladoDe(c));
+      if (facturaSinAnular(c)) {
+        previos.push(comprobantePrevioDe(c));
+        continue;
+      }
+      // La nota completa, para su fecha y su total en la cuenta. Si no responde, igual queda la factura.
+      const resumen = notaQueAnula(c);
+      const nota = resumen
+        ? await this.comprobanteDelFacturador(resumen.id!, email).catch(
+            () => null,
+          )
+        : null;
+      anuladas.push(comprobanteAnuladoDe(c, nota));
     }
     const todasAnuladas = [
       ...(cargo.comprobantesAnulados ?? []).filter(
