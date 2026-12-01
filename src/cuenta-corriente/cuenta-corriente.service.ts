@@ -2419,6 +2419,94 @@ export class CuentaCorrienteService {
     return this.emitirSiFalta(i, email);
   }
 
+  /**
+   * Le da comprobante a una imputación que se hizo sin él: lo emite (factura o recibo, según la
+   * cuenta, igual que al imputar) o adjunta uno emitido afuera. Sigue siendo el comprobante de ese
+   * cobro, así que un recibo emitido acá también baja el saldo. Si la emisión falla, queda con el
+   * error a la vista y se reintenta como siempre.
+   */
+  async comprobanteDeImputacion(
+    id: string,
+    dto: { fechaEmision?: unknown; adjunto?: unknown },
+    email?: string,
+  ) {
+    const i = await this.cargarImputacion(id);
+    if (i.reversedAt) {
+      throw new ConflictException('La imputación ya se deshizo.');
+    }
+    // Un reintento de la misma emisión: devuelve o termina lo que ya se pidió.
+    if (i.documento) {
+      if (dto.adjunto === undefined) return this.emitirSiFalta(i, email);
+      throw new ConflictException('Esta imputación ya tiene su comprobante.');
+    }
+    if (i.reciboDe) {
+      throw new ConflictException(
+        'Es un adicional: sale en el recibo del pago al que pertenece.',
+      );
+    }
+    const [cargoInicial, pago] = await Promise.all([
+      this.movimientos.findOneByOrFail({ id: i.cargoId }),
+      this.movimientos.findOneByOrFail({ id: i.pagoId }),
+    ]);
+    // Igual que al imputar: antes de emitir, ver si el mes ya se facturó por fuera.
+    if (cargoInicial.origen === 'mes' && cargoInicial.side === 'cliente') {
+      await this.revisarComprobantes([cargoInicial], email);
+    }
+    const cargo = await this.movimientos.findOneByOrFail({ id: i.cargoId });
+    if (cargo.comprobantesPrevios?.length) {
+      throw new ConflictException(
+        'Este cargo ya tiene su factura: el cobro no lleva otra.',
+      );
+    }
+
+    if (dto.adjunto !== undefined) {
+      if (cargo.side !== 'cliente') {
+        throw new BadRequestException(
+          'El comprobante adjunto es para los cobros a clientes.',
+        );
+      }
+      const adjunto = await this.adjuntoDe(dto.adjunto, cargo.clientId);
+      if (!adjunto) throw new BadRequestException('Adjuntá el comprobante.');
+      i.documento = 'adjunto';
+      i.comprobanteEstado = 'EMITIDO';
+      i.comprobanteTipo = adjunto.tipo;
+      i.comprobanteNumero = adjunto.numero;
+      i.adjuntoPath = adjunto.path;
+      i.adjuntoNombre = adjunto.nombre;
+      i.fechaEmision = hoyArgentina();
+      i.comprobanteError = null;
+      await this.imputaciones.save(i);
+      return this.presentarImputacion(i);
+    }
+
+    if (pago.origen === 'saldo_inicial') {
+      throw new BadRequestException(
+        'Un saldo inicial no lleva comprobante: ya se emitió antes de la cuenta.',
+      );
+    }
+    const documento = await this.documentoDe(cargo, true, email);
+    if (!documento) {
+      throw new BadRequestException(
+        'A esta cuenta no se le emite comprobante.',
+      );
+    }
+    // La factura va en pesos: un cobro en dólares necesita su TC, el mismo que usaría al imputar.
+    if (
+      documento === 'factura' &&
+      pago.currency === 'USD' &&
+      !(Number(i.exchangeRate) > 0)
+    ) {
+      i.exchangeRate = (await this.tcUtil(pago.date.slice(0, 7))).toFixed(4);
+    }
+    i.documento = documento;
+    i.comprobanteEstado = 'PENDIENTE';
+    i.fechaEmision = dto.fechaEmision
+      ? fechaValida(dto.fechaEmision, 'La fecha de emisión')
+      : hoyArgentina();
+    await this.imputaciones.save(i);
+    return this.emitirSiFalta(i, email);
+  }
+
   /** Trae el estado real del Facturador (por si se verificó, corrigió o anuló desde su detalle). */
   async sincronizar(id: string, email?: string) {
     const i = await this.cargarImputacion(id);

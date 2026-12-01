@@ -222,6 +222,17 @@ export class CuentaCorrienteController {
     return this.cc.reintentar(id, u.email);
   }
 
+  /** Emite (sin `adjunto`) o adjunta el comprobante de una imputación que se hizo sin él. */
+  @Post('imputaciones/:id/comprobante')
+  @HttpCode(200)
+  comprobanteDeImputacion(
+    @CurrentUser() u: Usuario,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { fechaEmision?: unknown; adjunto?: unknown },
+  ) {
+    return this.cc.comprobanteDeImputacion(id, body ?? {}, u.email);
+  }
+
   @Post('imputaciones/:id/sincronizar')
   @HttpCode(200)
   sincronizar(
