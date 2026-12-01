@@ -14,6 +14,7 @@ import {
   CcImputationEntity,
   CcInstallmentPlanEntity,
   CcMovementEntity,
+  CcPendingDigestSendEntity,
 } from './cuenta-corriente.entity';
 import { ExpenseEntity } from './expense.entity';
 import { ExpenseProjectEntity } from './expense-project.entity';
@@ -77,6 +78,7 @@ export const entities = [
   CcImputationEntity,
   CcInstallmentPlanEntity,
   CcDueReminderEntity,
+  CcPendingDigestSendEntity,
   TimeEntryEntity,
   ExpenseEntity,
   ExpenseProjectEntity,

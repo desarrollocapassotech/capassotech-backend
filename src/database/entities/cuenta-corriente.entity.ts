@@ -250,6 +250,17 @@ export class CcDueReminderEntity {
   notifiedAt: Date;
 }
 
+// tracker.cc_pending_digest_sends: un registro por resumen semanal de pendientes ya mandado (el día
+// del envío). Evita repetir el email si el cron corre dos veces, por ejemplo durante un deploy.
+@Entity({ name: 'cc_pending_digest_sends', schema: 'tracker' })
+export class CcPendingDigestSendEntity {
+  @PrimaryColumn({ name: 'send_date', type: 'date' })
+  sendDate: string;
+
+  @CreateDateColumn({ name: 'sent_at', type: 'timestamptz' })
+  sentAt: Date;
+}
+
 // tracker.cc_imputations: qué parte de un pago cancela qué cargo, con el comprobante que se
 // emitió al imputar. Deshacer no borra la fila: queda `reversed_at` como rastro fiscal.
 @Entity({ name: 'cc_imputations', schema: 'tracker' })

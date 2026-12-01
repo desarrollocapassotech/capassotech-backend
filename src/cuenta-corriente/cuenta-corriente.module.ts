@@ -8,6 +8,7 @@ import {
   CcImputationEntity,
   CcInstallmentPlanEntity,
   CcMovementEntity,
+  CcPendingDigestSendEntity,
   ClientEntity,
   CollaboratorEntity,
   CollaboratorProjectRateEntity,
@@ -30,6 +31,7 @@ import { ResendService } from '../common/resend.service';
     TypeOrmModule.forFeature([
       CcConfigEntity,
       CcDueReminderEntity,
+      CcPendingDigestSendEntity,
       CcMovementEntity,
       CcImputationEntity,
       CcInstallmentPlanEntity,

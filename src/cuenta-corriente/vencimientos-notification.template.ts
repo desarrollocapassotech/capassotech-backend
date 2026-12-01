@@ -11,8 +11,16 @@ export interface CargoQueVence {
   moneda: CcMoneda;
 }
 
+/** Cargo con saldo pendiente, para el resumen semanal: con su vencimiento (si tiene) y si ya venció. */
+export interface CargoPendiente extends CargoQueVence {
+  vencimiento: string | null;
+  vencido: boolean;
+}
+
+// Espacio duro (U+00A0) entre el símbolo y el número: algunos clientes de correo ignoran
+// white-space:nowrap y cortaban "$" en una línea y el importe en otra.
 const dinero = (n: number, moneda: CcMoneda) =>
-  `${moneda === 'USD' ? 'US$' : '$'} ${n.toLocaleString('es-AR', {
+  `${moneda === 'USD' ? 'US$' : '$'} ${n.toLocaleString('es-AR', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -22,14 +30,27 @@ const fechaTexto = (ymd: string) => {
   return `${d}/${m}/${a}`;
 };
 
-export function vencimientosSubject(cargos: CargoQueVence[]): string {
+/** "2 cobros y 1 pago": solo lo que hay. */
+function cobrosYPagos(cargos: CargoQueVence[]): string {
   const cobros = cargos.filter((c) => c.side === 'cliente').length;
   const pagos = cargos.length - cobros;
-  const partes = [
+  return [
     cobros ? `${cobros} ${cobros === 1 ? 'cobro' : 'cobros'}` : '',
     pagos ? `${pagos} ${pagos === 1 ? 'pago' : 'pagos'}` : '',
-  ].filter(Boolean);
-  return `Hoy ${cargos.length === 1 ? 'vence' : 'vencen'} ${partes.join(' y ')} de la cuenta corriente`;
+  ]
+    .filter(Boolean)
+    .join(' y ');
+}
+
+export function vencimientosSubject(cargos: CargoQueVence[]): string {
+  return `Hoy ${cargos.length === 1 ? 'vence' : 'vencen'} ${cobrosYPagos(cargos)} de la cuenta corriente`;
+}
+
+export function pendientesSubject(cargos: CargoPendiente[]): string {
+  const vencidos = cargos.filter((c) => c.vencido).length;
+  return `Saldos pendientes: ${cobrosYPagos(cargos)}${
+    vencidos ? ` (${vencidos} ${vencidos === 1 ? 'vencido' : 'vencidos'})` : ''
+  }`;
 }
 
 /** Pantalla Cuenta corriente; con `cuentaId`, abierta en esa cuenta (los mismos parámetros que usa la pantalla). */
@@ -91,6 +112,60 @@ export function buildVencimientosHtml(fecha: string, cargos: CargoQueVence[], ur
     bodyHtml:
       seccion('Cobros a clientes', cargos.filter((c) => c.side === 'cliente'), urlBase) +
       seccion('Pagos a colaboradores', cargos.filter((c) => c.side === 'colaborador'), urlBase) +
+      boton(urlCuentaCorriente(urlBase, soloColaboradores ? 'colaborador' : undefined), 'Ver cuenta corriente'),
+  });
+}
+
+/** dd/mm, con el año solo si no es el de `hoy`. */
+function fechaCorta(ymd: string, hoy: string): string {
+  const [a, m, d] = ymd.split('-');
+  return a === hoy.slice(0, 4) ? `${d}/${m}` : `${d}/${m}/${a.slice(2)}`;
+}
+
+/** Tabla compacta del resumen semanal: una línea por cargo, la fecha en rojo si ya venció. */
+function tablaPendientes(titulo: string, cargos: CargoPendiente[], urlBase: string, hoy: string): string {
+  if (!cargos.length) return '';
+  const celda = 'padding:7px 6px; font-size:13px; color:#111827; border-bottom:1px solid #f3f4f6;';
+  const cabecera = 'padding:6px; font-size:10px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#9ca3af; border-bottom:1px solid #e5e7eb;';
+  const filas = cargos
+    .map(
+      (c) => `
+      <tr>
+        <td style="${celda}"><a href="${escapeHtml(urlCuentaCorriente(urlBase, c.side, c.cuentaId))}" target="_blank" style="color:#111827; text-decoration:none; font-weight:600;">${escapeHtml(c.cuenta)}</a></td>
+        <td style="${celda} color:#4b5563;">${escapeHtml(c.concepto)}</td>
+        <td style="${celda} white-space:nowrap; ${c.vencido ? 'color:#b91c1c; font-weight:600;' : 'color:#6b7280;'}">${
+          c.vencimiento ? escapeHtml(fechaCorta(c.vencimiento, hoy)) : '—'
+        }</td>
+        <td style="${celda} text-align:right; white-space:nowrap; font-weight:600;">${escapeHtml(dinero(c.pendiente, c.moneda))}</td>
+      </tr>`,
+    )
+    .join('');
+  return `
+  <p style="margin:0 0 4px; font-size:13px; font-weight:700; color:#111827;">${escapeHtml(titulo)}</p>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse; margin-bottom:20px;">
+    <tr>
+      <th align="left" style="${cabecera}">Cuenta</th>
+      <th align="left" style="${cabecera}">Concepto</th>
+      <th align="left" style="${cabecera}">Vence</th>
+      <th align="right" style="${cabecera}">Pendiente</th>
+    </tr>${filas}
+  </table>`;
+}
+
+/** Resumen semanal: todos los cargos con saldo pendiente, vencidos o no (los vencidos primero). */
+export function buildPendientesHtml(fecha: string, cargos: CargoPendiente[], urlBase: string): string {
+  const soloColaboradores = cargos.every((c) => c.side === 'colaborador');
+  const vencidos = cargos.filter((c) => c.vencido).length;
+  return buildEmailShell({
+    eyebrow: 'Resumen semanal',
+    title: 'Saldos pendientes',
+    intro: '',
+    bodyHtml:
+      (vencidos
+        ? `<p style="margin:-8px 0 16px; font-size:13px; color:#b91c1c;">En rojo, ${vencidos === 1 ? 'el vencido' : `los ${vencidos} vencidos`}.</p>`
+        : '') +
+      tablaPendientes('Cobros a clientes', cargos.filter((c) => c.side === 'cliente'), urlBase, fecha) +
+      tablaPendientes('Pagos a colaboradores', cargos.filter((c) => c.side === 'colaborador'), urlBase, fecha) +
       boton(urlCuentaCorriente(urlBase, soloColaboradores ? 'colaborador' : undefined), 'Ver cuenta corriente'),
   });
 }

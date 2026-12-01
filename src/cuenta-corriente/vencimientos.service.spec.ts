@@ -1,9 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { ResendService } from '../common/resend.service';
-import { CcDueReminderEntity, CollaboratorEntity, UserRole } from '../database/entities';
+import { CcDueReminderEntity, CcPendingDigestSendEntity, CollaboratorEntity, UserRole } from '../database/entities';
 import { CuentaCorrienteService } from './cuenta-corriente.service';
-import { vencimientosSubject } from './vencimientos-notification.template';
+import { pendientesSubject, vencimientosSubject } from './vencimientos-notification.template';
 import { VencimientosService } from './vencimientos.service';
 
 jest.mock('./cuenta-corriente.service', () => ({
@@ -33,17 +33,31 @@ function setup(cargos = [cobro, pago], env: Record<string, string> = { CC_DUE_RE
       reservados.delete(`${k.movementId}|${k.dueDate}`);
     }),
   };
+  const enviados = new Set<string>();
+  const resumenes = {
+    insert: jest.fn(async (k: { sendDate: string }) => {
+      if (enviados.has(k.sendDate)) throw Object.assign(new Error('duplicate'), { code: '23505' });
+      enviados.add(k.sendDate);
+    }),
+    delete: jest.fn(async (k: { sendDate: string }) => {
+      enviados.delete(k.sendDate);
+    }),
+  };
   const colaboradores = { find: jest.fn().mockResolvedValue([admin, contable, dev]) };
-  const cc = { cargosQueVencen: jest.fn().mockResolvedValue(cargos) };
+  const cc = {
+    cargosQueVencen: jest.fn().mockResolvedValue(cargos),
+    cargosPendientes: jest.fn().mockResolvedValue(cargos),
+  };
   const resend = { send: jest.fn().mockResolvedValue(true) };
   const service = new VencimientosService(
     avisos as unknown as Repository<CcDueReminderEntity>,
+    resumenes as unknown as Repository<CcPendingDigestSendEntity>,
     colaboradores as unknown as Repository<CollaboratorEntity>,
     cc as unknown as CuentaCorrienteService,
     resend as unknown as ResendService,
     { get: (k: string) => env[k] } as unknown as ConfigService,
   );
-  return { service, resend, cc, reservados };
+  return { service, resend, cc, reservados, enviados };
 }
 
 describe('VencimientosService', () => {
@@ -56,7 +70,7 @@ describe('VencimientosService', () => {
     expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
     expect(subject).toBe('Hoy vencen 1 cobro y 1 pago de la cuenta corriente');
     expect(html).toContain('Puerto Rico');
-    expect(html).toContain('US$ 1.600,00');
+    expect(html).toContain('US$ 1.600,00');
     expect(html).toContain('href="https://tracker.capasso.tech/admin/cuenta-corriente"');
     expect(html).toContain('href="https://tracker.capasso.tech/admin/cuenta-corriente?cuenta=c1"');
     expect(html).toContain('href="https://tracker.capasso.tech/admin/cuenta-corriente?lado=colaborador&amp;cuenta=c1"');
@@ -93,6 +107,68 @@ describe('VencimientosService', () => {
     expect(await service.avisarVencimientos('2026-11-10')).toEqual({ sent: 0 });
     expect(cc.cargosQueVencen).not.toHaveBeenCalled();
     expect(resend.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('VencimientosService.avisarPendientesSemanal', () => {
+  const vencido = { ...cobro, vencimiento: '2026-11-01', vencido: true };
+  const porVencer = { ...pago, vencimiento: '2026-11-12', vencido: false };
+  const sinVencimiento = { ...cobro, id: 'm5', cuenta: 'Vialto', vencimiento: null, vencido: false };
+
+  it('manda un solo email con lo pendiente de clientes y colaboradores, vencido o no', async () => {
+    const { service, resend, cc } = setup([vencido, sinVencimiento, porVencer] as never);
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 3 });
+    expect(cc.cargosPendientes).toHaveBeenCalledWith('2026-11-09');
+    const { to, subject, html } = resend.send.mock.calls[0][0];
+    expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
+    expect(subject).toBe('Saldos pendientes: 2 cobros y 1 pago (1 vencido)');
+    expect(html).toContain('Cobros a clientes');
+    expect(html).toContain('Pagos a colaboradores');
+    expect(html).toContain('Saldos pendientes');
+    expect(html).toContain('>01/11</td>');
+    expect(html).toContain('>12/11</td>');
+    expect(html).toContain('En rojo, el vencido.');
+  });
+
+  it('sin saldos pendientes no manda nada', async () => {
+    const { service, resend } = setup([]);
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
+    expect(resend.send).not.toHaveBeenCalled();
+  });
+
+  it('no lo repite si el cron corre dos veces el mismo día', async () => {
+    const { service, resend } = setup([vencido] as never);
+    await service.avisarPendientesSemanal('2026-11-09');
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
+    expect(resend.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('si el email no sale, libera la reserva para poder reintentar', async () => {
+    const { service, resend, enviados } = setup([vencido] as never);
+    resend.send.mockResolvedValueOnce(false);
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
+    expect(enviados.size).toBe(0);
+  });
+
+  it('fuera de producción no revisa nada', async () => {
+    const { service, resend, cc } = setup([vencido] as never, { RENDER_GIT_BRANCH: 'qa' });
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
+    expect(cc.cargosPendientes).not.toHaveBeenCalled();
+    expect(resend.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('pendientesSubject', () => {
+  it('nombra solo lo que hay y aclara los vencidos', () => {
+    expect(pendientesSubject([{ ...pago, vencimiento: null, vencido: false }])).toBe(
+      'Saldos pendientes: 1 pago',
+    );
+    expect(
+      pendientesSubject([
+        { ...cobro, vencido: true },
+        { ...cobro, id: 'm6', vencido: true },
+      ]),
+    ).toBe('Saldos pendientes: 2 cobros (2 vencidos)');
   });
 });
 

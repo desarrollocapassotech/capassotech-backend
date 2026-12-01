@@ -3,12 +3,19 @@
 // pendientes. No lo marca como avisado: el aviso real de ese día sale igual.
 //
 //   npx ts-node --transpile-only src/cuenta-corriente/enviar-prueba-vencimientos.ts alguien@ejemplo.com
+//
+// Con --semanal manda el resumen de los lunes (todos los saldos pendientes, vencidos o no).
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module';
 import { ResendService } from '../common/resend.service';
 import { CuentaCorrienteService, hoyArgentina } from './cuenta-corriente.service';
-import { buildVencimientosHtml, vencimientosSubject } from './vencimientos-notification.template';
+import {
+  buildPendientesHtml,
+  buildVencimientosHtml,
+  pendientesSubject,
+  vencimientosSubject,
+} from './vencimientos-notification.template';
 
 function sumarDias(ymd: string, dias: number) {
   const d = new Date(`${ymd}T12:00:00Z`);
@@ -23,6 +30,21 @@ async function main() {
   try {
     const cc = app.get(CuentaCorrienteService);
     const hoy = hoyArgentina();
+    if (process.argv.includes('--semanal')) {
+      const cargos = await cc.cargosPendientes(hoy);
+      if (!cargos.length) {
+        console.log('No hay saldos pendientes.');
+        return;
+      }
+      const url = app.get(ConfigService).get<string>('FRONTEND_PUBLIC_URL') || 'https://tracker.capasso.tech';
+      const enviado = await app.get(ResendService).send({
+        to,
+        subject: `[Prueba] ${pendientesSubject(cargos)}`,
+        html: buildPendientesHtml(hoy, cargos, url),
+      });
+      console.log(enviado ? `Resumen semanal (${cargos.length} cargos) enviado a ${to.join(', ')}.` : 'No se pudo enviar (revisá RESEND_API_KEY).');
+      return;
+    }
     for (let i = 0; i <= 90; i++) {
       const fecha = sumarDias(hoy, i);
       const cargos = await cc.cargosQueVencen(fecha, i === 0);
