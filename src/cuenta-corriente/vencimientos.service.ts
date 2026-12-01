@@ -4,9 +4,14 @@ import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ResendService } from '../common/resend.service';
-import { CcDueReminderEntity, CollaboratorEntity, UserRole } from '../database/entities';
+import { CcDueReminderEntity, CcPendingDigestSendEntity, CollaboratorEntity, UserRole } from '../database/entities';
 import { CuentaCorrienteService, hoyArgentina } from './cuenta-corriente.service';
-import { buildVencimientosHtml, vencimientosSubject } from './vencimientos-notification.template';
+import {
+  buildPendientesHtml,
+  buildVencimientosHtml,
+  pendientesSubject,
+  vencimientosSubject,
+} from './vencimientos-notification.template';
 
 // Aviso interno de vencimientos de la cuenta corriente: el día en que vence un cargo (cobro a un
 // cliente o pago a un colaborador) y sigue con algo pendiente, un solo email con todos los del día
@@ -15,18 +20,24 @@ import { buildVencimientosHtml, vencimientosSubject } from './vencimientos-notif
 // Corre una vez por día a las 9 de Argentina. La tabla cc_due_reminders garantiza un solo aviso
 // por (cargo, vencimiento) aunque el cron se dispare dos veces (por ejemplo, durante un deploy).
 //
+// Además, los lunes a las 9 sale un resumen semanal con todos los cargos con saldo pendiente, vencidos
+// o no (de los dos lados), si hay alguno. cc_pending_digest_sends evita mandarlo dos veces el mismo día.
+//
 // Solo manda desde producción: QA tiene su propia base (copia de producción) y el backend local
 // apunta a la de producción, así que sin esto los mismos avisos saldrían repetidos. Se decide con
 // CC_DUE_REMINDERS_ENABLED ('true'/'false') o, si no está, con la rama que despliega Render
-// (RENDER_GIT_BRANCH === 'main').
+// (RENDER_GIT_BRANCH === 'main'). Vale para los dos avisos.
 @Injectable()
 export class VencimientosService {
   private readonly logger = new Logger(VencimientosService.name);
   private running = false;
+  private runningSemanal = false;
 
   constructor(
     @InjectRepository(CcDueReminderEntity)
     private readonly avisos: Repository<CcDueReminderEntity>,
+    @InjectRepository(CcPendingDigestSendEntity)
+    private readonly resumenes: Repository<CcPendingDigestSendEntity>,
     @InjectRepository(CollaboratorEntity)
     private readonly colaboradores: Repository<CollaboratorEntity>,
     private readonly cc: CuentaCorrienteService,
@@ -48,14 +59,7 @@ export class VencimientosService {
       const cargos = await this.cc.cargosQueVencen(fecha);
       if (!cargos.length) return { sent: 0 };
 
-      const destinatarios = [
-        ...new Set(
-          (await this.colaboradores.find())
-            .filter((c) => c.active && (c.roles.includes(UserRole.ADMIN) || c.roles.includes(UserRole.CONTABLE)))
-            .map((c) => c.workEmail ?? c.personalEmail)
-            .filter((email): email is string => !!email),
-        ),
-      ];
+      const destinatarios = await this.destinatarios();
       if (!destinatarios.length) {
         this.logger.warn('Vencimientos de la cuenta corriente: no hay admin ni contable con email configurado; se omite el aviso.');
         return { sent: 0 };
@@ -97,6 +101,68 @@ export class VencimientosService {
     } finally {
       this.running = false;
     }
+  }
+
+  /** Resumen de los lunes: los cargos con saldo pendiente, vencidos o no. Sin nada pendiente, no manda. */
+  @Cron('0 9 * * 1', { name: 'cc-pending-digest', timeZone: 'America/Argentina/Buenos_Aires' })
+  async avisarPendientesSemanal(fecha: string = hoyArgentina()): Promise<{ sent: number }> {
+    if (!this.isEnabled() || this.runningSemanal) return { sent: 0 };
+    this.runningSemanal = true;
+    let reservado = false;
+    try {
+      const cargos = await this.cc.cargosPendientes(fecha);
+      if (!cargos.length) return { sent: 0 };
+
+      const destinatarios = await this.destinatarios();
+      if (!destinatarios.length) {
+        this.logger.warn('Pendientes de la cuenta corriente: no hay admin ni contable con email configurado; se omite el resumen.');
+        return { sent: 0 };
+      }
+
+      // Se reserva el envío del día ANTES de mandarlo (la PK actúa de lock). Si no sale, se libera.
+      try {
+        await this.resumenes.insert({ sendDate: fecha });
+        reservado = true;
+      } catch (error) {
+        if (this.isUniqueViolation(error)) return { sent: 0 };
+        throw error;
+      }
+
+      let sent = false;
+      try {
+        sent = await this.resend.send({
+          to: destinatarios,
+          subject: pendientesSubject(cargos),
+          html: buildPendientesHtml(fecha, cargos, this.urlFrontend()),
+        });
+      } catch (error) {
+        this.logger.error(`No se pudo mandar el resumen de pendientes: ${(error as Error).message}`);
+      }
+      if (!sent) {
+        await this.resumenes.delete({ sendDate: fecha });
+        reservado = false;
+        return { sent: 0 };
+      }
+      return { sent: cargos.length };
+    } catch (error) {
+      if (reservado) await this.resumenes.delete({ sendDate: fecha }).catch(() => undefined);
+      this.logger.error(`No se pudieron revisar los pendientes de la cuenta corriente: ${(error as Error).message}`);
+      return { sent: 0 };
+    } finally {
+      this.runningSemanal = false;
+    }
+  }
+
+  /** Admin y contables activos con email. */
+  private async destinatarios(): Promise<string[]> {
+    return [
+      ...new Set(
+        (await this.colaboradores.find())
+          .filter((c) => c.active && (c.roles.includes(UserRole.ADMIN) || c.roles.includes(UserRole.CONTABLE)))
+          .map((c) => c.workEmail ?? c.personalEmail)
+          .filter((email): email is string => !!email),
+      ),
+    ];
   }
 
   /** Dónde está el panel, para los links del email. */

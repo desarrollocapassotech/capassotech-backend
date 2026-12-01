@@ -1329,15 +1329,48 @@ export class CuentaCorrienteService {
    */
   async cargosQueVencen(fecha: string, generar = true) {
     // `generar = false`: ya se generaron (por ejemplo, al revisar varias fechas seguidas).
+    if (generar) await this.generarParaVencimientos();
+    return this.conPendiente(
+      await this.movimientos.findBy({ tipo: 'cargo', dueDate: fecha }),
+    );
+  }
+
+  /**
+   * Para el resumen semanal: todos los cargos de los dos lados que siguen con algo pendiente,
+   * vencidos o no. Primero los vencidos (antes de `fecha`), del más viejo al más nuevo; después los
+   * que vencen más adelante y al final los que no tienen vencimiento. Antes genera los cargos del
+   * mes y las cuotas.
+   */
+  async cargosPendientes(fecha: string) {
+    await this.generarParaVencimientos();
+    const pendientes = await this.conPendiente(
+      await this.movimientos.findBy({ tipo: 'cargo' }),
+    );
+    const orden = (v: string | null) => v ?? '9999-12-31';
+    return pendientes
+      .map((c) => ({
+        ...c,
+        vencido: c.vencimiento !== null && c.vencimiento < fecha,
+      }))
+      .sort(
+        (a, b) =>
+          a.side.localeCompare(b.side) ||
+          orden(a.vencimiento).localeCompare(orden(b.vencimiento)) ||
+          a.cuenta.localeCompare(b.cuenta),
+      );
+  }
+
+  /** Los cargos del mes y las cuotas solo aparecen al abrir las cuentas: los avisos los generan antes. */
+  private async generarParaVencimientos() {
     const { mesInicio } = await this.obtenerConfig();
-    for (const side of generar ? (['cliente', 'colaborador'] as const) : []) {
+    for (const side of ['cliente', 'colaborador'] as const) {
       if (mesInicio) await this.generarCargosDelLado(side, mesInicio);
       await this.generarCuotas({ side });
     }
-    const cargos = await this.movimientos.findBy({
-      tipo: 'cargo',
-      dueDate: fecha,
-    });
+  }
+
+  /** Cargos con lo que les falta cobrar o pagar (descontados créditos e imputaciones vigentes). */
+  private async conPendiente(cargos: CcMovementEntity[]) {
     if (!cargos.length) return [];
     const ids = cargos.map((c) => c.id);
     const [imputaciones, creditos, clientes, colaboradores] = await Promise.all(
@@ -1371,7 +1404,7 @@ export class CuentaCorrienteService {
           importe: Number(m.amount),
           pendiente: Math.max(0, redondear(Number(m.amount) - cancelado)),
           moneda: m.currency,
-          vencimiento: fecha,
+          vencimiento: m.dueDate,
         };
       })
       .filter((c) => c.pendiente > EPS)
