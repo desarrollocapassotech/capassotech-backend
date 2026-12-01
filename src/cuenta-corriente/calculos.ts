@@ -213,6 +213,7 @@ export interface ComprobanteFacturador {
   ambiente?: string;
   puntoVenta?: number;
   numero?: number | null;
+  fechaEmision?: string | null;
   moneda?: string;
   importes?: { total?: string };
   notas?: Array<{
@@ -275,21 +276,38 @@ export function comprobantePrevioDe(
   };
 }
 
-/** Factura anulada, con la nota de crédito emitida que la anuló (si la hay: pudo anularse sin nota). */
+/** La nota de crédito emitida que anuló la factura, si la hay (pudo anularse sin nota). */
+export const notaQueAnula = (c: ComprobanteFacturador) =>
+  (c.notas ?? []).find((n) => n.estado === 'EMITIDO' && n.id);
+
+/**
+ * Factura anulada con su nota de crédito. `nota` es la nota completa del Facturador, para su fecha
+ * y su total; sin ella, se usa lo que viene en la factura (y el total de la factura: la nota la
+ * anula por completo).
+ */
 export function comprobanteAnuladoDe(
   c: ComprobanteFacturador,
+  nota?: ComprobanteFacturador | null,
 ): CcComprobanteAnulado {
-  const nota = (c.notas ?? []).find((n) => n.estado === 'EMITIDO' && n.id);
+  const resumen = notaQueAnula(c);
+  const previo = comprobantePrevioDe(c);
+  const totalNota = Number(nota?.importes?.total);
   return {
-    ...comprobantePrevioDe(c),
-    notaCredito: nota
+    ...previo,
+    fecha: c.fechaEmision ?? null,
+    notaCredito: resumen
       ? {
-          comprobanteId: nota.id!,
-          tipo: nota.tipo ?? null,
+          comprobanteId: resumen.id!,
+          tipo: resumen.tipo ?? null,
           numero:
-            nota.numero != null
-              ? numeroDeComprobante(c.puntoVenta, nota.numero)
+            resumen.numero != null
+              ? numeroDeComprobante(
+                  nota?.puntoVenta ?? c.puntoVenta,
+                  resumen.numero,
+                )
               : null,
+          fecha: nota?.fechaEmision ?? null,
+          total: Number.isFinite(totalNota) ? totalNota : previo.total,
         }
       : null,
   };
