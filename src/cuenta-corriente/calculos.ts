@@ -1,7 +1,10 @@
 // Reglas de la cuenta corriente, sin base ni Facturador: cuánto se imputa, cómo se reparten
 // los saldos por moneda (nunca se suman entre sí) y qué líneas lleva el comprobante.
 
-import type { CcComprobantePrevio } from '../database/entities/cuenta-corriente.entity';
+import type {
+  CcComprobanteAnulado,
+  CcComprobantePrevio,
+} from '../database/entities/cuenta-corriente.entity';
 
 export type Moneda = 'USD' | 'ARS';
 
@@ -212,7 +215,12 @@ export interface ComprobanteFacturador {
   numero?: number | null;
   moneda?: string;
   importes?: { total?: string };
-  notas?: Array<{ estado: string }>;
+  notas?: Array<{
+    estado: string;
+    id?: string;
+    tipo?: string;
+    numero?: number | null;
+  }>;
 }
 
 /** "00001-00000012". */
@@ -264,6 +272,26 @@ export function comprobantePrevioDe(
     total: Number.isFinite(total) ? total : null,
     moneda: c.moneda ?? null,
     ambiente: c.ambiente ?? null,
+  };
+}
+
+/** Factura anulada, con la nota de crédito emitida que la anuló (si la hay: pudo anularse sin nota). */
+export function comprobanteAnuladoDe(
+  c: ComprobanteFacturador,
+): CcComprobanteAnulado {
+  const nota = (c.notas ?? []).find((n) => n.estado === 'EMITIDO' && n.id);
+  return {
+    ...comprobantePrevioDe(c),
+    notaCredito: nota
+      ? {
+          comprobanteId: nota.id!,
+          tipo: nota.tipo ?? null,
+          numero:
+            nota.numero != null
+              ? numeroDeComprobante(c.puntoVenta, nota.numero)
+              : null,
+        }
+      : null,
   };
 }
 

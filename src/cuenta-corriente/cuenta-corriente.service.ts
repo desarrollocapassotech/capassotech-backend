@@ -33,6 +33,7 @@ import {
   ExpenseProjectEntity,
   ProjectEntity,
   TimeEntryEntity,
+  type CcComprobanteAnulado,
   type CcComprobantePrevio,
   type CcDetalle,
   type CcLineaDetalle,
@@ -50,6 +51,7 @@ import {
   adicionalesValidos,
   calcularImputacion,
   calcularSaldos,
+  comprobanteAnuladoDe,
   comprobantePrevioDe,
   conceptoDeCuota,
   convertir,
@@ -627,6 +629,7 @@ export class CuentaCorrienteService {
       comprobantesPrevios: (m.comprobantesPrevios ?? []).map(
         ({ adjuntoPath, ...p }) => ({ ...p, adjunto: Boolean(adjuntoPath) }),
       ),
+      comprobantesAnulados: m.comprobantesAnulados ?? [],
       pendiente,
       creadoEn: m.createdAt,
       imputaciones: propias.map((i) => this.presentarImputacion(i, porId)),
@@ -1711,11 +1714,15 @@ export class CuentaCorrienteService {
     }
   }
 
-  /** Lo que se haga con la factura desde su detalle vuelve al cargo: si se anuló, ya no lo cubre. */
+  /**
+   * Lo que se haga con la factura desde su detalle vuelve al cargo: si se anuló, ya no lo cubre (el
+   * cargo vuelve a poder emitir), pero queda en sus anuladas, con su nota de crédito, a la vista.
+   */
   async sincronizarComprobantesPrevios(cargoId: string, email?: string) {
     const cargo = await this.movimientos.findOneBy({ id: cargoId });
     if (!cargo) throw new NotFoundException('Movimiento no encontrado.');
     const previos: CcComprobantePrevio[] = [];
+    const anuladas: CcComprobanteAnulado[] = [];
     for (const p of cargo.comprobantesPrevios ?? []) {
       // Un adjunto no está en el Facturador: queda como está.
       if (p.adjuntoPath) {
@@ -1724,10 +1731,20 @@ export class CuentaCorrienteService {
       }
       const c = await this.comprobanteDelFacturador(p.comprobanteId, email);
       if (facturaSinAnular(c)) previos.push(comprobantePrevioDe(c));
+      else anuladas.push(comprobanteAnuladoDe(c));
     }
+    const todasAnuladas = [
+      ...(cargo.comprobantesAnulados ?? []).filter(
+        (a) => !anuladas.some((n) => n.comprobanteId === a.comprobanteId),
+      ),
+      ...anuladas,
+    ];
     await this.movimientos.update(
       { id: cargoId },
-      { comprobantesPrevios: previos.length ? previos : null },
+      {
+        comprobantesPrevios: previos.length ? previos : null,
+        comprobantesAnulados: todasAnuladas.length ? todasAnuladas : null,
+      },
     );
     return previos;
   }

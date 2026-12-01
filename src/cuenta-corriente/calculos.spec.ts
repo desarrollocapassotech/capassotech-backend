@@ -2,6 +2,7 @@ import {
   adicionalesValidos,
   calcularImputacion,
   calcularSaldos,
+  comprobanteAnuladoDe,
   comprobantePrevioDe,
   conceptoDeCuota,
   convertir,
@@ -288,6 +289,24 @@ describe('facturas hechas por fuera', () => {
       moneda: 'ARS',
       ambiente: 'PRODUCCION',
     });
+  });
+  it('una anulada guarda la nota de crédito emitida que la anuló', () => {
+    const anulada = comprobanteAnuladoDe({
+      ...c,
+      notas: [
+        { estado: 'RECHAZADO', id: 'n0', tipo: 'NOTA_CREDITO_C', numero: 3 },
+        { estado: 'EMITIDO', id: 'n1', tipo: 'NOTA_CREDITO_C', numero: 4 },
+      ],
+    });
+    expect(anulada.comprobanteId).toBe('f1');
+    expect(anulada.notaCredito).toEqual({
+      comprobanteId: 'n1',
+      tipo: 'NOTA_CREDITO_C',
+      numero: '00001-00000004',
+    });
+    expect(comprobanteAnuladoDe({ ...c, estado: 'ANULADO' }).notaCredito).toBe(
+      null,
+    );
   });
 });
 
