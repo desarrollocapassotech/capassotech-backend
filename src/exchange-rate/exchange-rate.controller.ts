@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Put, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../auth/auth.types';
@@ -27,5 +27,13 @@ export class ExchangeRateController {
     @CurrentUser() user: AuthenticatedRequest['user'],
   ) {
     return this.exchangeRateService.setMonthlyRate(month, body.rate, user.uid);
+  }
+
+  // Desfijar: el mes vuelve a usar el TC del día (bloqueado si ya se cobró o facturó).
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.CONTABLE)
+  @Delete('usd/:month')
+  unlockUsdRate(@Param('month') month: string) {
+    return this.exchangeRateService.unlockMonthlyRate(month);
   }
 }

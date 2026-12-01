@@ -71,6 +71,44 @@ export class ExchangeRateService {
     return { rate, locked: true };
   }
 
+  /**
+   * Desfijar el TC de un mes: vuelve a usar el del día. No se permite si algún cargo de
+   * cliente de ese mes ya tiene cobros imputados o una factura (hecha por fuera, sin cobro o
+   * adjunta): esos montos se calcularon con el TC fijado y quedarían distintos de lo cobrado.
+   */
+  async unlockMonthlyRate(month: string): Promise<{ rate: number; locked: false }> {
+    const parsed = parseMonthKey(month);
+    if (!parsed) {
+      throw new BadRequestException('Mes inválido: se espera el formato yyyy-MM.');
+    }
+
+    const usado: unknown[] = await this.monthlyRateRepo.manager.query(
+      `SELECT 1
+         FROM tracker.cc_movements m
+        WHERE m.side = 'cliente'
+          AND m.tipo = 'cargo'
+          AND m.month = $1
+          AND (
+            EXISTS (
+              SELECT 1 FROM tracker.cc_imputations i
+               WHERE i.cargo_id = m.id AND i.reversed_at IS NULL
+            )
+            OR (jsonb_typeof(m.comprobantes_previos) = 'array'
+                AND jsonb_array_length(m.comprobantes_previos) > 0)
+          )
+        LIMIT 1`,
+      [month],
+    );
+    if (usado.length > 0) {
+      throw new BadRequestException(
+        'No se puede desfijar: ya hay cobros imputados o facturas en cargos de clientes de ese mes.',
+      );
+    }
+
+    await this.monthlyRateRepo.delete({ year: parsed.year, month: parsed.month });
+    return { rate: await this.getLiveUsdRate(), locked: false };
+  }
+
   private async getLockedRate(month: string): Promise<number | null> {
     const parsed = parseMonthKey(month);
     if (!parsed) return null;
