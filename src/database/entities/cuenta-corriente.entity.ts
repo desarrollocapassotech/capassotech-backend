@@ -48,6 +48,16 @@ export interface CcComprobantePrevio {
   ambiente: string | null;
 }
 
+/** Factura del cargo anulada con una nota de crédito: ya no lo cubre, pero queda a la vista. */
+export interface CcComprobanteAnulado extends CcComprobantePrevio {
+  notaCredito: {
+    comprobanteId: string;
+    tipo: string | null;
+    /** "00001-00000012". */
+    numero: string | null;
+  } | null;
+}
+
 // tracker.cc_config: mes desde el que arranca la cuenta corriente (fila única, id = 1).
 @Entity({ name: 'cc_config', schema: 'tracker' })
 export class CcConfigEntity {
@@ -196,6 +206,10 @@ export class CcMovementEntity {
   /** Facturas hechas por fuera que cubren este cargo: no emite otra. */
   @Column({ name: 'comprobantes_previos', type: 'jsonb', nullable: true })
   comprobantesPrevios: CcComprobantePrevio[] | null;
+
+  /** Facturas que cubrían este cargo y se anularon: se muestran con su nota de crédito. */
+  @Column({ name: 'comprobantes_anulados', type: 'jsonb', nullable: true })
+  comprobantesAnulados: CcComprobanteAnulado[] | null;
 
   /** Cuándo se buscaron esas facturas en el Facturador (se hace una sola vez). */
   @Column({
