@@ -1791,11 +1791,7 @@ export class CuentaCorrienteService {
     const entidad = await this.clientes.findOneByOrFail({
       id: cargo.clientId!,
     });
-    if (datosCliente(entidad).documento !== 'factura') {
-      throw new BadRequestException(
-        'A este cliente no se le factura: el recibo sale al imputar el cobro.',
-      );
-    }
+    // Se puede facturar aunque el cliente esté marcado como "Recibo", si está dado de alta.
     await this.facturacion.exigirAltaEnFacturador(datosCliente(entidad), email);
     if (cargo.comprobantesPrevios?.some((p) => p.adjuntoPath)) {
       throw new ConflictException(
@@ -1808,22 +1804,22 @@ export class CuentaCorrienteService {
         'No se pudo consultar el Facturador para ver si este mes ya tiene factura. Probá de nuevo en un momento.',
       );
     }
+    // Con pagos parciales también: lo cobrado con su comprobante ya está cubierto; lo cobrado sin
+    // comprobante entra en esta factura (después el cobro ya no emite otra, porque el cargo la tiene).
     const imputado = await this.imputaciones.findBy({
       cargoId,
       reversedAt: IsNull(),
     });
-    if (imputado.length) {
-      throw new ConflictException(
-        'Este cargo ya tiene cobros imputados: lo que falta se factura al imputar el próximo.',
-      );
-    }
+    const conComprobante = imputado.filter((i) => i.documento);
 
     const creditos = await this.movimientos.findBy({
       parentId: cargoId,
       tipo: 'credito',
     });
     const pendiente = redondear(
-      Number(cargo.amount) - creditos.reduce((t, c) => t + Number(c.amount), 0),
+      Number(cargo.amount) -
+        creditos.reduce((t, c) => t + Number(c.amount), 0) -
+        conComprobante.reduce((t, i) => t + Number(i.amount), 0),
     );
     // La factura va en pesos: un cargo en dólares se pasa al TC de su mes (el que se fija al facturar).
     const tc =
@@ -1864,6 +1860,7 @@ export class CuentaCorrienteService {
     const entero =
       previos.length === 0 &&
       creditos.length === 0 &&
+      conComprobante.length === 0 &&
       Math.abs(importe - pendienteArs) <= EPS;
     const { puntoVentaId, conIva } = await this.facturacion.datosEmision(email);
     const lineas = lineasDelComprobante(
@@ -2262,6 +2259,8 @@ export class CuentaCorrienteService {
     cargo: CcMovementEntity,
     emitir: boolean,
     email?: string,
+    /** Lo que se eligió emitir a un cliente; sin elegir, el que tiene configurado. */
+    elegido?: 'factura' | 'recibo',
   ) {
     if (!emitir) return null;
     if (cargo.side === 'colaborador') return 'recibo' as const;
@@ -2271,7 +2270,7 @@ export class CuentaCorrienteService {
       id: cargo.clientId!,
     });
     const datos = datosCliente(entidad);
-    const documento = datos.documento;
+    const documento = elegido ?? datos.documento;
     // Sin saber si ya se facturó no se emite: podría salir una factura repetida.
     if (
       documento === 'factura' &&
@@ -2448,16 +2447,30 @@ export class CuentaCorrienteService {
   }
 
   /**
-   * Le da comprobante a una imputación que se hizo sin él: lo emite (factura o recibo, según la
-   * cuenta, igual que al imputar) o adjunta uno emitido afuera. Sigue siendo el comprobante de ese
-   * cobro, así que un recibo emitido acá también baja el saldo. Si la emisión falla, queda con el
-   * error a la vista y se reintenta como siempre.
+   * Le da comprobante a una imputación que se hizo sin él: lo emite (a un cliente, factura o
+   * recibo, el que se elija; por defecto el de la cuenta, igual que al imputar) o adjunta uno
+   * emitido afuera. Sigue siendo el comprobante de ese cobro, así que un recibo emitido acá también
+   * baja el saldo. Si la emisión falla, queda con el error a la vista y se reintenta como siempre.
    */
   async comprobanteDeImputacion(
     id: string,
-    dto: { fechaEmision?: unknown; adjunto?: unknown },
+    dto: { fechaEmision?: unknown; adjunto?: unknown; documento?: unknown },
     email?: string,
   ) {
+    if (
+      dto.documento !== undefined &&
+      dto.documento !== null &&
+      dto.documento !== 'factura' &&
+      dto.documento !== 'recibo'
+    ) {
+      throw new BadRequestException(
+        'El comprobante a emitir tiene que ser factura o recibo.',
+      );
+    }
+    const elegido = (dto.documento ?? undefined) as
+      | 'factura'
+      | 'recibo'
+      | undefined;
     const i = await this.cargarImputacion(id);
     if (i.reversedAt) {
       throw new ConflictException('La imputación ya se deshizo.');
@@ -2512,7 +2525,12 @@ export class CuentaCorrienteService {
         'Un saldo inicial no lleva comprobante: ya se emitió antes de la cuenta.',
       );
     }
-    const documento = await this.documentoDe(cargo, true, email);
+    if (elegido === 'factura' && cargo.side !== 'cliente') {
+      throw new BadRequestException(
+        'A un colaborador se le emite recibo, no factura.',
+      );
+    }
+    const documento = await this.documentoDe(cargo, true, email, elegido);
     if (!documento) {
       throw new BadRequestException(
         'A esta cuenta no se le emite comprobante.',
@@ -2721,6 +2739,8 @@ export class CuentaCorrienteService {
         })),
       },
       email,
+      // Se pudo elegir recibo para un cliente al que se le factura: el recibo ya existe.
+      true,
     );
     return { buffer: pdf.buffer, tipo: pdf.tipo };
   }

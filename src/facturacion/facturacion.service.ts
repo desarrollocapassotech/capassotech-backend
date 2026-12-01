@@ -549,7 +549,12 @@ export class FacturacionService {
   }
 
   /** Genera el PDF del recibo en el Facturador, sin registrar nada. */
-  async reciboPdf(dto: DatosRecibo, email?: string) {
+  async reciboPdf(
+    dto: DatosRecibo,
+    email?: string,
+    /** Un recibo que ya se emitió en la cuenta corriente, aunque al cliente se le facture. */
+    yaEmitido = false,
+  ) {
     if (typeof dto?.clienteTrackerId !== 'string' || !dto.clienteTrackerId) {
       throw new BadRequestException('Elegí el cliente.');
     }
@@ -557,7 +562,7 @@ export class FacturacionService {
     if (!entidad)
       throw new NotFoundException('Cliente del tracker no encontrado.');
     const c = datosCliente(entidad);
-    if (c.documento !== 'recibo') {
+    if (c.documento !== 'recibo' && !yaEmitido) {
       throw new BadRequestException(
         `A ${c.razonSocial} se le emite factura: el recibo es para los clientes marcados como "Recibo".`,
       );
