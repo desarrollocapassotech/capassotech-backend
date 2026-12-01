@@ -70,7 +70,7 @@ describe('VencimientosService', () => {
     expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
     expect(subject).toBe('Hoy vencen 1 cobro y 1 pago de la cuenta corriente');
     expect(html).toContain('Puerto Rico');
-    expect(html).toContain('US$ 1.600,00');
+    expect(html).toContain('US$ 1.600,00');
     expect(html).toContain('href="https://tracker.capasso.tech/admin/cuenta-corriente"');
     expect(html).toContain('href="https://tracker.capasso.tech/admin/cuenta-corriente?cuenta=c1"');
     expect(html).toContain('href="https://tracker.capasso.tech/admin/cuenta-corriente?lado=colaborador&amp;cuenta=c1"');
@@ -121,13 +121,13 @@ describe('VencimientosService.avisarPendientesSemanal', () => {
     expect(cc.cargosPendientes).toHaveBeenCalledWith('2026-11-09');
     const { to, subject, html } = resend.send.mock.calls[0][0];
     expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
-    expect(subject).toBe('Resumen semanal: 2 cobros y 1 pago pendientes (1 vencido) en la cuenta corriente');
+    expect(subject).toBe('Saldos pendientes: 2 cobros y 1 pago (1 vencido)');
     expect(html).toContain('Cobros a clientes');
     expect(html).toContain('Pagos a colaboradores');
-    expect(html).toContain('01/11/2026');
-    expect(html).toContain('Vencido hace 8 días');
-    expect(html).toContain('Vence en 3 días');
-    expect(html).toContain('Sin vencimiento');
+    expect(html).toContain('Saldos pendientes');
+    expect(html).toContain('>01/11</td>');
+    expect(html).toContain('>12/11</td>');
+    expect(html).toContain('En rojo, el vencido.');
   });
 
   it('sin saldos pendientes no manda nada', async () => {
@@ -161,14 +161,14 @@ describe('VencimientosService.avisarPendientesSemanal', () => {
 describe('pendientesSubject', () => {
   it('nombra solo lo que hay y aclara los vencidos', () => {
     expect(pendientesSubject([{ ...pago, vencimiento: null, vencido: false }])).toBe(
-      'Resumen semanal: 1 pago pendiente en la cuenta corriente',
+      'Saldos pendientes: 1 pago',
     );
     expect(
       pendientesSubject([
         { ...cobro, vencido: true },
         { ...cobro, id: 'm6', vencido: true },
       ]),
-    ).toBe('Resumen semanal: 2 cobros pendientes (2 vencidos) en la cuenta corriente');
+    ).toBe('Saldos pendientes: 2 cobros (2 vencidos)');
   });
 });
 
