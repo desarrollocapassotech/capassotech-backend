@@ -29,6 +29,14 @@ export interface CcDetalle {
   lineas: CcLineaDetalle[];
 }
 
+/** Otra cuenta del cliente a cuyo nombre se emitió un comprobante (ver ClientEntity.billingAccounts). */
+export interface CcDestinatario {
+  cuentaId: string;
+  razonSocial: string;
+  cuit: string | null;
+  domicilio: string | null;
+}
+
 /**
  * Factura que cubre un cargo sin pasar por una imputación: hecha por fuera, emitida antes de cobrar
  * o un comprobante adjunto (emitido afuera, con su archivo; no está en el Facturador).
@@ -306,6 +314,13 @@ export class CcImputationEntity {
 
   @Column({ name: 'adjunto_nombre', type: 'text', nullable: true })
   adjuntoNombre: string | null;
+
+  /**
+   * A nombre de qué otra cuenta del cliente se emitió el comprobante (se guardan sus datos para
+   * rehacer el recibo igual). null: la cuenta principal del cliente.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  destinatario: CcDestinatario | null;
 
   @Column({ name: 'comprobante_id', type: 'text', nullable: true })
   comprobanteId: string | null;

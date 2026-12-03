@@ -12,6 +12,7 @@ import { Repository } from 'typeorm';
 import {
   ClientEntity,
   ClientReceiptEntity,
+  type CcDestinatario,
   ProjectBillingTermEntity,
   ProjectEntity,
 } from '../database/entities';
@@ -23,8 +24,10 @@ import { FacturadorClient } from '../integrations/facturador.client';
 import {
   armarResumen,
   conceptosValidos,
+  cuentasDelCliente,
   cuitValido,
   datosCliente,
+  datosCuenta,
   MES,
   nombreMes,
   rangoMes,
@@ -71,6 +74,8 @@ export type EstadoAlta =
 
 export interface AltaClienteDto {
   clienteTrackerId: string;
+  /** Otra cuenta del cliente; sin valor, la principal. */
+  cuentaFacturacionId?: string | null;
   razonSocial: string;
   tipoDocumento: string;
   numeroDocumento: string;
@@ -171,17 +176,20 @@ export class FacturacionService {
     };
   }
 
-  /** Cliente del Facturador para cada cliente del tracker (o cómo se va a resolver). */
+  /**
+   * Cliente del Facturador para cada cuenta del tracker (o cómo se va a resolver), por su
+   * referencia: el id del cliente para la principal, `{cliente}/{cuenta}` para otra.
+   */
   private async estadoClientes(clientes: DatosCliente[], email?: string) {
     const vinculados = new Map<string, ClienteFacturador>();
-    for (const lote of lotes(clientes.map((c) => c.id))) {
+    for (const lote of lotes(clientes.map((c) => c.referencia))) {
       const r = await this.facturador.pedir<
         Array<{ referenciaExterna: string; cliente: ClienteFacturador }>
       >('GET', '/clientes/referencias', { query: { referencia: lote }, email });
       for (const v of r) vinculados.set(v.referenciaExterna, v.cliente);
     }
     const faltan = clientes.filter(
-      (c) => !vinculados.has(c.id) && c.documento !== 'recibo',
+      (c) => !vinculados.has(c.referencia) && c.documento !== 'recibo',
     );
     const porCuit = new Map<string, ClienteFacturador>();
     if (faltan.some((c) => cuitValido(c.cuit))) {
@@ -198,26 +206,29 @@ export class FacturacionService {
     >(
       clientes.map((c) => {
         if (c.documento === 'recibo')
-          return [c.id, { alta: 'recibo' as EstadoAlta, facturador: null }];
-        const vinculado = vinculados.get(c.id);
+          return [
+            c.referencia,
+            { alta: 'recibo' as EstadoAlta, facturador: null },
+          ];
+        const vinculado = vinculados.get(c.referencia);
         if (vinculado)
           return [
-            c.id,
+            c.referencia,
             { alta: 'vinculado' as EstadoAlta, facturador: vinculado },
           ];
         if (!cuitValido(c.cuit))
           return [
-            c.id,
+            c.referencia,
             { alta: 'faltan-datos' as EstadoAlta, facturador: null },
           ];
         const existente = porCuit.get(c.cuit);
         if (existente)
           return [
-            c.id,
+            c.referencia,
             { alta: 'existente' as EstadoAlta, facturador: existente },
           ];
         return [
-          c.id,
+          c.referencia,
           {
             alta: (c.condicionIva ? 'automatica' : 'padron') as EstadoAlta,
             facturador: null,
@@ -232,7 +243,7 @@ export class FacturacionService {
    * Al resto se lo da de alta primero desde "Datos para facturar": acá no se crea solo.
    */
   async exigirAltaEnFacturador(c: DatosCliente, email?: string) {
-    const estado = (await this.estadoClientes([c], email)).get(c.id)!;
+    const estado = (await this.estadoClientes([c], email)).get(c.referencia)!;
     if (estado.alta !== 'vinculado' && estado.alta !== 'existente') {
       throw new UnprocessableEntityException(
         `${c.razonSocial} no está dado de alta en el Facturador: dalo de alta desde "Datos para facturar" antes de emitir.`,
@@ -273,7 +284,7 @@ export class FacturacionService {
       cotizacion: r.cotizacion,
       advertencias: r.advertencias,
       clientes: r.clientes.map((c) => {
-        const estado = estados.get(c.id)!;
+        const estado = estados.get(c.referencia)!;
         return {
           ...c,
           alta: estado.alta,
@@ -329,7 +340,7 @@ export class FacturacionService {
   ): Promise<string> {
     if (estado.alta === 'vinculado') return estado.facturador!.id;
     if (estado.alta === 'existente') {
-      await this.vincular(estado.facturador!.id, c.id, email);
+      await this.vincular(estado.facturador!.id, c.referencia, email);
       return estado.facturador!.id;
     }
     let condicionIva = c.condicionIva;
@@ -357,7 +368,7 @@ export class FacturacionService {
           condicionIva,
           ...(domicilio ? { domicilio } : {}),
           ...(c.email ? { email: c.email } : {}),
-          referenciaExterna: c.id,
+          referenciaExterna: c.referencia,
         },
       },
     );
@@ -391,20 +402,26 @@ export class FacturacionService {
 
   /** Alta a mano (cliente sin CUIT en el tracker, o para corregir datos): queda asociado. */
   async altaCliente(dto: AltaClienteDto, email?: string) {
-    if (
-      !dto?.clienteTrackerId ||
-      !(await this.clients.existsBy({ id: dto.clienteTrackerId }))
-    ) {
+    const entidad = dto?.clienteTrackerId
+      ? await this.clients.findOneBy({ id: dto.clienteTrackerId })
+      : null;
+    if (!entidad) {
       throw new NotFoundException('Cliente del tracker no encontrado.');
     }
-    const { clienteTrackerId, ...datos } = dto;
+    const { cuentaFacturacionId, ...resto } = dto;
+    const datos: Partial<AltaClienteDto> = { ...resto };
+    delete datos.clienteTrackerId;
+    const referencia = this.cuentaOError(
+      entidad,
+      cuentaFacturacionId,
+    ).referencia;
     try {
       return await this.facturador.pedir<ClienteFacturador>(
         'POST',
         '/clientes',
         {
           email,
-          body: { ...datos, referenciaExterna: clienteTrackerId },
+          body: { ...datos, referenciaExterna: referencia },
         },
       );
     } catch (err) {
@@ -421,7 +438,7 @@ export class FacturacionService {
         throw new ConflictException(
           'Ya existe un cliente con ese documento en el Facturador.',
         );
-      await this.vincular(existente.id, clienteTrackerId, email);
+      await this.vincular(existente.id, referencia, email);
       return existente;
     }
   }
@@ -430,11 +447,40 @@ export class FacturacionService {
 
   /** Clientes del tracker para la factura manual, con cómo se resuelve cada uno en el Facturador. */
   async clientesTracker(email?: string) {
-    const clientes = (await this.clients.find())
-      .map(datosCliente)
+    const entidades = await this.clients.find();
+    const cuentas = entidades.map(cuentasDelCliente);
+    const estados = await this.estadoClientes(cuentas.flat(), email);
+    const conEstado = (c: DatosCliente) => {
+      const estado = estados.get(c.referencia)!;
+      return {
+        ...c,
+        alta: estado.alta,
+        facturador: estado.facturador
+          ? { id: estado.facturador.id, razonSocial: estado.facturador.razonSocial }
+          : null,
+      };
+    };
+    return cuentas
+      .map(([principal, ...otras]) => ({
+        ...conEstado(principal),
+        // Otras cuentas a las que se le puede facturar, cada una con su estado en el Facturador.
+        cuentas: otras.map(conEstado),
+      }))
       .sort((a, b) => a.razonSocial.localeCompare(b.razonSocial));
-    const estados = await this.estadoClientes(clientes, email);
-    return clientes.map((c) => ({ ...c, alta: estados.get(c.id)!.alta }));
+  }
+
+  /** La cuenta del cliente a la que se factura (sin id, la principal). Error si ya no existe. */
+  cuentaOError(entidad: ClientEntity, cuentaId: unknown): DatosCliente {
+    if (cuentaId !== undefined && cuentaId !== null && typeof cuentaId !== 'string') {
+      throw new BadRequestException('La cuenta para facturar no es válida.');
+    }
+    const c = datosCuenta(entidad, cuentaId || null);
+    if (!c) {
+      throw new NotFoundException(
+        'Esa cuenta para facturar ya no existe en el cliente.',
+      );
+    }
+    return c;
   }
 
   /**
@@ -446,20 +492,20 @@ export class FacturacionService {
     email?: string,
     clave?: string,
   ) {
-    const { clienteTrackerId, ...resto } = body ?? {};
+    const { clienteTrackerId, cuentaFacturacionId, ...resto } = body ?? {};
     if (typeof clienteTrackerId !== 'string' || !clienteTrackerId) {
       throw new BadRequestException('Elegí el cliente.');
     }
     const entidad = await this.clients.findOneBy({ id: clienteTrackerId });
     if (!entidad)
       throw new NotFoundException('Cliente del tracker no encontrado.');
-    const c = datosCliente(entidad);
+    const c = this.cuentaOError(entidad, cuentaFacturacionId);
     if (c.documento === 'recibo') {
       throw new BadRequestException(
         `A ${c.razonSocial} se le emite recibo, no factura.`,
       );
     }
-    const estado = (await this.estadoClientes([c], email)).get(c.id)!;
+    const estado = (await this.estadoClientes([c], email)).get(c.referencia)!;
     if (estado.alta === 'faltan-datos') {
       throw new UnprocessableEntityException(
         `${c.razonSocial} no tiene CUIT válido en el tracker: completá sus datos para facturar.`,
@@ -554,6 +600,8 @@ export class FacturacionService {
     email?: string,
     /** Un recibo que ya se emitió en la cuenta corriente, aunque al cliente se le facture. */
     yaEmitido = false,
+    /** A nombre de otra cuenta del cliente (sus datos, como quedaron al emitirlo). */
+    destinatario?: CcDestinatario | null,
   ) {
     if (typeof dto?.clienteTrackerId !== 'string' || !dto.clienteTrackerId) {
       throw new BadRequestException('Elegí el cliente.');
@@ -602,11 +650,21 @@ export class FacturacionService {
       tipo: 'COBRO',
       fecha,
       moneda,
-      contraparte: {
-        nombre: c.razonSocial,
-        ...(c.cuit ? { documento: `CUIT ${formatearCuit(c.cuit)}` } : {}),
-        ...(c.domicilio ? { domicilio: c.domicilio } : {}),
-      },
+      contraparte: destinatario
+        ? {
+            nombre: destinatario.razonSocial,
+            ...(destinatario.cuit
+              ? { documento: `CUIT ${formatearCuit(destinatario.cuit)}` }
+              : {}),
+            ...(destinatario.domicilio
+              ? { domicilio: destinatario.domicilio }
+              : {}),
+          }
+        : {
+            nombre: c.razonSocial,
+            ...(c.cuit ? { documento: `CUIT ${formatearCuit(c.cuit)}` } : {}),
+            ...(c.domicilio ? { domicilio: c.domicilio } : {}),
+          },
       items: items.map((i) => ({
         descripcion: i.descripcion,
         ...(i.cantidad ? { cantidad: i.cantidad } : {}),

@@ -467,6 +467,85 @@ describe('FacturacionService', () => {
     );
   });
 
+  describe('otras cuentas para facturar del cliente', () => {
+    const CUENTA = '6f1c2a1e-0000-4000-8000-000000000001';
+    const acme = clientesTracker[0] as (typeof clientesTracker)[0] & {
+      billingAccounts?: unknown;
+    };
+    beforeEach(() => {
+      acme.billingAccounts = [
+        {
+          id: CUENTA,
+          razonSocial: 'Acme Holding SA',
+          cuit: '30-71234567-1',
+          ivaCondition: 'RESPONSABLE_INSCRIPTO',
+          domicilio: 'Otra calle 2',
+          email: null,
+        },
+      ];
+    });
+    afterEach(() => {
+      delete acme.billingAccounts;
+    });
+
+    it('se listan con su propio estado en el Facturador, aparte de la principal', async () => {
+      const f = facturadorFalso({ vinculados: { c1: 'fc-acme' } });
+      const [c1] = await servicio(f).clientesTracker(EMAIL);
+      expect(c1).toMatchObject({ id: 'c1', alta: 'vinculado', cuentaId: null });
+      expect(c1.cuentas).toEqual([
+        expect.objectContaining({
+          id: 'c1',
+          cuentaId: CUENTA,
+          referencia: `c1/${CUENTA}`,
+          razonSocial: 'Acme Holding SA',
+          cuit: '30712345671',
+          alta: 'automatica',
+        }),
+      ]);
+    });
+
+    it('el alta y la factura de otra cuenta usan su propia referencia, sin tocar la principal', async () => {
+      const f = facturadorFalso({ vinculados: { c1: 'fc-acme' } });
+      const s = servicio(f);
+      await s.altaCliente(
+        {
+          clienteTrackerId: 'c1',
+          cuentaFacturacionId: CUENTA,
+          razonSocial: 'Acme Holding SA',
+          tipoDocumento: 'CUIT',
+          numeroDocumento: '30712345671',
+          condicionIva: 'RESPONSABLE_INSCRIPTO',
+        },
+        EMAIL,
+      );
+      const alta = f.llamadas.find(
+        (l) => l.metodo === 'POST' && l.ruta === '/clientes',
+      )!;
+      expect(alta.opciones.body).toMatchObject({
+        referenciaExterna: `c1/${CUENTA}`,
+      });
+      await expect(
+        s.crearBorrador(
+          { clienteTrackerId: 'c1', cuentaFacturacionId: CUENTA, lineas: [] },
+          EMAIL,
+        ),
+      ).resolves.toMatchObject({ clienteId: 'fc1' });
+      await expect(
+        s.crearBorrador({ clienteTrackerId: 'c1', lineas: [] }, EMAIL),
+      ).resolves.toMatchObject({ clienteId: 'fc-acme' });
+    });
+
+    it('una cuenta que ya no existe no se factura', async () => {
+      const s = servicio(facturadorFalso({ vinculados: { c1: 'fc-acme' } }));
+      await expect(
+        s.crearBorrador(
+          { clienteTrackerId: 'c1', cuentaFacturacionId: 'otra', lineas: [] },
+          EMAIL,
+        ),
+      ).rejects.toThrow(/ya no existe/);
+    });
+  });
+
   it('factura manual: se crea y se emite en un paso', async () => {
     const f = facturadorFalso({ vinculados: { c1: 'fc-acme' } });
     const r = await servicio(f).crearYEmitir(
