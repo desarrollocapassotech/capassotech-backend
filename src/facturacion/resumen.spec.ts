@@ -2,8 +2,11 @@ import type { CondicionCobro } from '../projects/condiciones';
 import {
   armarResumen,
   condicionIvaDeTexto,
+  cuentasDelCliente,
+  cuentasFacturacionValidas,
   cuitValido,
   datosCliente,
+  datosCuenta,
   type ClienteTracker,
   type ProyectoTracker,
   type RegistroFacturable,
@@ -404,5 +407,80 @@ describe('condicionIvaDeTexto y cuitValido', () => {
     expect(cuitValido('30668346908')).toBe(true);
     expect(cuitValido('30668346907')).toBe(false);
     expect(cuitValido('123')).toBe(false);
+  });
+});
+
+describe('otras cuentas para facturar', () => {
+  const ID = '6f1c2a1e-0000-4000-8000-000000000001';
+
+  it('valida las cuentas: sin razón social se descartan, las nuevas reciben id y no se repiten', () => {
+    let n = 0;
+    const nuevoId = () => `6f1c2a1e-0000-4000-8000-00000000010${n++}`;
+    expect(
+      cuentasFacturacionValidas(
+        [
+          { id: ID, razonSocial: ' Holding SA ', cuit: '30-71234567-1' },
+          { razonSocial: 'Nueva SRL', email: ' a@b.c ' },
+          { id: ID, razonSocial: 'Repetida' },
+          { razonSocial: '  ' },
+          null,
+        ],
+        nuevoId,
+      ),
+    ).toEqual([
+      {
+        id: ID,
+        razonSocial: 'Holding SA',
+        cuit: '30712345671',
+        ivaCondition: null,
+        domicilio: null,
+        email: null,
+      },
+      {
+        id: '6f1c2a1e-0000-4000-8000-000000000100',
+        razonSocial: 'Nueva SRL',
+        cuit: null,
+        ivaCondition: null,
+        domicilio: null,
+        email: 'a@b.c',
+      },
+    ]);
+    // Sin generador de ids, una sin id no es válida (la columna guardada siempre los tiene).
+    expect(cuentasFacturacionValidas([{ razonSocial: 'X' }])).toEqual([]);
+    expect(cuentasFacturacionValidas('no')).toEqual([]);
+  });
+
+  it('otra cuenta factura con sus datos y su referencia; documento, moneda y conceptos son del cliente', () => {
+    const c = cliente({
+      billingDocument: 'recibo',
+      billingCurrency: 'ARS',
+      billingAccounts: [
+        {
+          id: ID,
+          razonSocial: 'Holding SA',
+          cuit: '30712345671',
+          ivaCondition: 'MONOTRIBUTO',
+          domicilio: 'Calle 2',
+          email: null,
+        },
+      ],
+    });
+    expect(datosCuenta(c)).toEqual(datosCliente(c));
+    expect(datosCuenta(c, ID)).toMatchObject({
+      id: 'c1',
+      cuentaId: ID,
+      referencia: `c1/${ID}`,
+      razonSocial: 'Holding SA',
+      cuit: '30712345671',
+      condicionIva: 'MONOTRIBUTO',
+      domicilio: 'Calle 2',
+      documento: 'factura',
+      moneda: 'ARS',
+    });
+    expect(datosCuenta(c, 'otra')).toBeNull();
+    expect(cuentasDelCliente(c).map((x) => x.referencia)).toEqual([
+      'c1',
+      `c1/${ID}`,
+    ]);
   });
 });

@@ -16,6 +16,11 @@ export interface CreateClientDto {
   billingCurrency?: BillingCurrency;
   analistaFuncionalIds?: string[];
   profileImageUrl?: string | null;
+  /**
+   * Otras cuentas para facturarle (razón social, CUIT…). Se manda la lista entera: las que vienen
+   * sin id son nuevas; las que faltan se quitan.
+   */
+  billingAccounts?: unknown;
 }
 
 // Todos los campos son opcionales: el set efectivo que se aplica depende del rol

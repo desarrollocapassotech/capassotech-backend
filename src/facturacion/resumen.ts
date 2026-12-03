@@ -72,6 +72,62 @@ export interface ClienteTracker {
   billingDocument?: 'factura' | 'recibo' | null;
   billingCurrency?: string | null;
   billingConcepts?: unknown;
+  billingAccounts?: unknown;
+}
+
+/** Otra cuenta a la que se le factura al cliente (además de sus datos, que son la principal). */
+export interface CuentaFacturacionValida {
+  id: string;
+  razonSocial: string;
+  cuit: string | null;
+  ivaCondition: string | null;
+  domicilio: string | null;
+  email: string | null;
+}
+
+const MAX_CUENTAS = 20;
+const ID_CUENTA = /^[0-9a-f-]{36}$/;
+
+const textoOpcional = (v: unknown, max = 300) =>
+  typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
+
+/**
+ * Las cuentas guardadas, sin las mal formadas (la columna es JSON libre). Con `nuevoId`, las que
+ * llegan sin id (recién agregadas) reciben uno; sin él, se descartan.
+ */
+export function cuentasFacturacionValidas(
+  valor: unknown,
+  nuevoId?: () => string,
+): CuentaFacturacionValida[] {
+  if (!Array.isArray(valor)) return [];
+  const vistas = new Set<string>();
+  return valor.slice(0, MAX_CUENTAS).flatMap((c: Record<string, unknown> | null) => {
+    const razonSocial = textoOpcional(c?.razonSocial, 200);
+    if (!razonSocial) return [];
+    const id =
+      typeof c?.id === 'string' && ID_CUENTA.test(c.id)
+        ? c.id
+        : nuevoId?.();
+    if (!id || vistas.has(id)) return [];
+    vistas.add(id);
+    const cuit =
+      typeof c?.cuit === 'string' ? c.cuit.replace(/\D/g, '') || null : null;
+    return [
+      {
+        id,
+        razonSocial,
+        cuit,
+        ivaCondition: textoOpcional(c?.ivaCondition, 100),
+        domicilio: textoOpcional(c?.domicilio),
+        email: textoOpcional(c?.email, 200),
+      },
+    ];
+  });
+}
+
+/** Referencia del cliente del Facturador: el id del cliente para la principal, `{cliente}/{cuenta}` para otra. */
+export function referenciaDeCuenta(clienteId: string, cuentaId: string | null) {
+  return cuentaId ? `${clienteId}/${cuentaId}` : clienteId;
 }
 
 export const UNIDADES_CONCEPTO = ['HORA', 'UNIDAD', 'SERVICIO', 'MES'] as const;
@@ -131,7 +187,12 @@ export interface RegistroFacturable {
 }
 
 export interface DatosCliente {
+  /** Id del cliente del tracker (también para otra de sus cuentas). */
   id: string;
+  /** Otra cuenta del cliente; null: la principal (sus propios datos). */
+  cuentaId: string | null;
+  /** Con qué referencia se vincula en el Facturador (ver referenciaDeCuenta). */
+  referencia: string;
   nombre: string;
   razonSocial: string;
   cuit: string | null;
@@ -196,6 +257,8 @@ export function datosCliente(c: ClienteTracker): DatosCliente {
   const cuit = c.cuit?.replace(/\D/g, '') || null;
   return {
     id: c.id,
+    cuentaId: null,
+    referencia: c.id,
     nombre: c.name,
     // En el tracker hay razones sociales cargadas como "-": en ese caso sirve más el nombre.
     razonSocial: /[A-Za-z0-9]/.test(c.razonSocial ?? '')
@@ -209,6 +272,45 @@ export function datosCliente(c: ClienteTracker): DatosCliente {
     moneda: c.billingCurrency === 'ARS' ? 'ARS' : 'USD',
     conceptos: conceptosValidos(c.billingConcepts),
   };
+}
+
+/**
+ * Datos para facturar a una cuenta del cliente: la principal (sin `cuentaId`) o una de las otras.
+ * Qué se le emite por defecto, la moneda y los conceptos son siempre los del cliente; una cuenta
+ * agregada se carga para facturarle, así que su estado en el Facturador se calcula como factura.
+ * Devuelve null si la cuenta no existe (se borró).
+ */
+export function datosCuenta(
+  c: ClienteTracker,
+  cuentaId?: string | null,
+): DatosCliente | null {
+  const principal = datosCliente(c);
+  if (!cuentaId) return principal;
+  const cuenta = cuentasFacturacionValidas(c.billingAccounts).find(
+    (x) => x.id === cuentaId,
+  );
+  if (!cuenta) return null;
+  return {
+    ...principal,
+    cuentaId: cuenta.id,
+    referencia: referenciaDeCuenta(c.id, cuenta.id),
+    razonSocial: cuenta.razonSocial,
+    cuit: cuenta.cuit,
+    condicionIva: condicionIvaDeTexto(cuenta.ivaCondition),
+    email: cuenta.email ?? principal.email,
+    domicilio: cuenta.domicilio,
+    documento: 'factura',
+  };
+}
+
+/** Todas las cuentas para facturar del cliente: primero la principal. */
+export function cuentasDelCliente(c: ClienteTracker): DatosCliente[] {
+  return [
+    datosCliente(c),
+    ...cuentasFacturacionValidas(c.billingAccounts).map(
+      (x) => datosCuenta(c, x.id)!,
+    ),
+  ];
 }
 
 export function armarResumen(

@@ -35,6 +35,7 @@ import {
   TimeEntryEntity,
   type CcComprobanteAnulado,
   type CcComprobantePrevio,
+  type CcDestinatario,
   type CcDetalle,
   type CcLineaDetalle,
   type CcMoneda,
@@ -209,6 +210,8 @@ export interface DatosMovimiento {
   adicionales?: unknown;
   /** Cobro de un cliente: comprobante emitido afuera, en vez de emitir uno desde acá. */
   adjunto?: unknown;
+  /** Cobro de un cliente: a qué otra cuenta suya se emite el comprobante (sin valor, la principal). */
+  cuentaFacturacionId?: unknown;
 }
 
 export interface DatosImputacion {
@@ -221,6 +224,8 @@ export interface DatosImputacion {
   fechaEmision?: unknown;
   /** Comprobante emitido afuera: se guarda con la imputación y no se emite nada. */
   adjunto?: unknown;
+  /** A qué otra cuenta del cliente se emite el comprobante (sin valor, la principal). */
+  cuentaFacturacionId?: unknown;
 }
 
 @Injectable()
@@ -659,6 +664,8 @@ export class CuentaCorrienteService {
       comprobanteEstado: i.comprobanteEstado,
       comprobanteError: i.comprobanteError,
       adjuntoNombre: i.adjuntoNombre,
+      /** Otra cuenta del cliente a cuyo nombre salió el comprobante (null: la principal). */
+      destinatario: i.destinatario?.razonSocial ?? null,
       fechaEmision: i.fechaEmision,
       deshecha: Boolean(i.reversedAt),
       creadoEn: i.createdAt,
@@ -1520,6 +1527,7 @@ export class CuentaCorrienteService {
             emitir: dto.emitir,
             fechaEmision: dto.fechaEmision,
             adjunto: dto.adjunto,
+            cuentaFacturacionId: dto.cuentaFacturacionId,
           },
           `${clave}-${cargo.id.slice(0, 8)}`,
           email,
@@ -1802,7 +1810,12 @@ export class CuentaCorrienteService {
    */
   async emitirFacturaDeCargo(
     cargoId: string,
-    dto: { importe?: unknown; fechaEmision?: unknown },
+    dto: {
+      importe?: unknown;
+      fechaEmision?: unknown;
+      /** A qué otra cuenta del cliente se factura (sin valor, la principal). */
+      cuentaFacturacionId?: unknown;
+    },
     clave: string,
     email?: string,
   ) {
@@ -1825,7 +1838,8 @@ export class CuentaCorrienteService {
       id: cargo.clientId!,
     });
     // Se puede facturar aunque el cliente esté marcado como "Recibo", si está dado de alta.
-    await this.facturacion.exigirAltaEnFacturador(datosCliente(entidad), email);
+    const cuenta = this.facturacion.cuentaOError(entidad, dto.cuentaFacturacionId);
+    await this.facturacion.exigirAltaEnFacturador(cuenta, email);
     if (cargo.comprobantesPrevios?.some((p) => p.adjuntoPath)) {
       throw new ConflictException(
         'Este cargo ya tiene un comprobante adjunto: no se emite otro.',
@@ -1909,6 +1923,7 @@ export class CuentaCorrienteService {
       const creado = await this.facturacion.crearYEmitir(
         {
           clienteTrackerId: cargo.clientId,
+          cuentaFacturacionId: cuenta.cuentaId,
           puntoVentaId,
           concepto: 'SERVICIOS',
           moneda: 'ARS',
@@ -2160,6 +2175,10 @@ export class CuentaCorrienteService {
       );
     }
     const adjunto = await this.adjuntoDe(dto.adjunto, cargoInicial.clientId);
+    const destinatario = await this.destinatarioDe(
+      cargoInicial,
+      dto.cuentaFacturacionId,
+    );
     // El TC del mes pudo haberse fijado recién: el cargo tiene que estar al día antes de imputar.
     if (cargoInicial.origen === 'mes') {
       const { mesInicio } = await this.obtenerConfig();
@@ -2235,6 +2254,8 @@ export class CuentaCorrienteService {
               cargo,
               emitirPedido && !adjunto && pago.origen !== 'saldo_inicial',
               email,
+              undefined,
+              destinatario?.cuentaId,
             );
         const requiereTc =
           pago.currency !== cargo.currency ||
@@ -2276,6 +2297,10 @@ export class CuentaCorrienteService {
             comprobanteNumero: adjuntoDelCargo?.numero ?? null,
             adjuntoPath: adjuntoDelCargo?.path ?? null,
             adjuntoNombre: adjuntoDelCargo?.nombre ?? null,
+            destinatario:
+              documento === 'factura' || documento === 'recibo'
+                ? destinatario
+                : null,
             fechaEmision: documento ? fechaEmision : null,
             idempotencyKey: clave,
             createdBy: email ?? null,
@@ -2294,6 +2319,8 @@ export class CuentaCorrienteService {
     email?: string,
     /** Lo que se eligió emitir a un cliente; sin elegir, el que tiene configurado. */
     elegido?: 'factura' | 'recibo',
+    /** Otra cuenta del cliente a la que se emite; sin valor, la principal. */
+    cuentaId?: string | null,
   ) {
     if (!emitir) return null;
     if (cargo.side === 'colaborador') return 'recibo' as const;
@@ -2315,9 +2342,38 @@ export class CuentaCorrienteService {
       );
     }
     if (documento === 'factura') {
-      await this.facturacion.exigirAltaEnFacturador(datos, email);
+      await this.facturacion.exigirAltaEnFacturador(
+        this.facturacion.cuentaOError(entidad, cuentaId),
+        email,
+      );
     }
     return documento;
+  }
+
+  /** A nombre de qué otra cuenta del cliente se emite (null: la principal). Error si no existe. */
+  private async destinatarioDe(
+    cargo: CcMovementEntity,
+    cuentaId: unknown,
+  ): Promise<CcDestinatario | null> {
+    if (cuentaId === undefined || cuentaId === null || cuentaId === '') {
+      return null;
+    }
+    if (cargo.side !== 'cliente') {
+      throw new BadRequestException(
+        'Elegir a qué cuenta se factura es para los cobros a clientes.',
+      );
+    }
+    const entidad = await this.clientes.findOneByOrFail({
+      id: cargo.clientId!,
+    });
+    const c = this.facturacion.cuentaOError(entidad, cuentaId);
+    if (!c.cuentaId) return null;
+    return {
+      cuentaId: c.cuentaId,
+      razonSocial: c.razonSocial,
+      cuit: c.cuit,
+      domicilio: c.domicilio,
+    };
   }
 
   // ── Emitir el comprobante ────────────────────────────────────────────────
@@ -2411,6 +2467,8 @@ export class CuentaCorrienteService {
     const creado = await this.facturacion.crearYEmitir(
       {
         clienteTrackerId: cargo.clientId,
+        // Si se eligió otra cuenta del cliente, la factura sale a su nombre (también al reintentar).
+        cuentaFacturacionId: i.destinatario?.cuentaId ?? null,
         puntoVentaId,
         concepto: 'SERVICIOS',
         moneda: 'ARS',
@@ -2487,7 +2545,12 @@ export class CuentaCorrienteService {
    */
   async comprobanteDeImputacion(
     id: string,
-    dto: { fechaEmision?: unknown; adjunto?: unknown; documento?: unknown },
+    dto: {
+      fechaEmision?: unknown;
+      adjunto?: unknown;
+      documento?: unknown;
+      cuentaFacturacionId?: unknown;
+    },
     email?: string,
   ) {
     if (
@@ -2563,7 +2626,17 @@ export class CuentaCorrienteService {
         'A un colaborador se le emite recibo, no factura.',
       );
     }
-    const documento = await this.documentoDe(cargo, true, email, elegido);
+    const destinatario = await this.destinatarioDe(
+      cargo,
+      dto.cuentaFacturacionId,
+    );
+    const documento = await this.documentoDe(
+      cargo,
+      true,
+      email,
+      elegido,
+      destinatario?.cuentaId,
+    );
     if (!documento) {
       throw new BadRequestException(
         'A esta cuenta no se le emite comprobante.',
@@ -2578,6 +2651,7 @@ export class CuentaCorrienteService {
       i.exchangeRate = (await this.tcUtil(pago.date.slice(0, 7))).toFixed(4);
     }
     i.documento = documento;
+    i.destinatario = destinatario;
     i.comprobanteEstado = 'PENDIENTE';
     i.fechaEmision = dto.fechaEmision
       ? fechaValida(dto.fechaEmision, 'La fecha de emisión')
@@ -2774,6 +2848,7 @@ export class CuentaCorrienteService {
       email,
       // Se pudo elegir recibo para un cliente al que se le factura: el recibo ya existe.
       true,
+      i.destinatario,
     );
     return { buffer: pdf.buffer, tipo: pdf.tipo };
   }

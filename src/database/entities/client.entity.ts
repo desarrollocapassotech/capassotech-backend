@@ -28,6 +28,18 @@ export const DEFAULT_BILLABLE_CONFIG: BillableHoursCalculationConfig = {
   collaboratorOverrides: {},
 };
 
+/** Otra cuenta a la que se le factura al cliente. En el Facturador se vincula como `{cliente}/{id}`. */
+export interface CuentaFacturacion {
+  id: string;
+  razonSocial: string;
+  /** Solo dígitos. */
+  cuit: string | null;
+  /** Código del Facturador (RESPONSABLE_INSCRIPTO, MONOTRIBUTO…) o texto libre. */
+  ivaCondition: string | null;
+  domicilio: string | null;
+  email: string | null;
+}
+
 // tracker.clients <- Firestore /clients
 @Entity({ name: 'clients', schema: 'tracker' })
 export class ClientEntity {
@@ -100,6 +112,11 @@ export class ClientEntity {
     unidad: string;
     precioUnitario: string;
   }> | null;
+
+  // Otras cuentas a las que se le puede facturar (otro nombre o CUIT), además de los datos de
+  // arriba, que son la cuenta principal. Todas en la misma cuenta corriente.
+  @Column({ name: 'billing_accounts', type: 'jsonb', nullable: true })
+  billingAccounts: CuentaFacturacion[] | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

@@ -21,6 +21,7 @@ import {
   ProjectCollaboratorRole,
   ProjectEntity,
 } from '../database/entities';
+import { cuentasFacturacionValidas } from '../facturacion/resumen';
 import { CreateClientDto, UpdateClientDto } from './clients.dto';
 
 export interface RequesterContext {
@@ -53,6 +54,7 @@ export class ClientsService {
     'billingCurrency',
     'analistaFuncionalIds',
     'profileImageUrl',
+    'billingAccounts',
   ];
 
   // La ficha del cliente es de solo lectura para contable: la configuración de horas
@@ -133,6 +135,7 @@ export class ClientsService {
     const {
       billingConcepts: _billingConcepts,
       billingDocument: _billingDocument,
+      billingAccounts: _billingAccounts,
       ...masked
     } = client;
     return masked as ClientResponse;
@@ -205,6 +208,7 @@ export class ClientsService {
       password: dto.password ?? null,
       billingCurrency: this.normalizeCurrency(dto.billingCurrency),
       profileImageUrl: dto.profileImageUrl ?? null,
+      billingAccounts: this.normalizeBillingAccounts(dto.billingAccounts),
     });
 
     const saved = await this.clientRepository.save(client);
@@ -244,6 +248,9 @@ export class ClientsService {
           break;
         case 'analistaFuncionalIds':
           if (dto.analistaFuncionalIds !== undefined) analystsToApply = dto.analistaFuncionalIds;
+          break;
+        case 'billingAccounts':
+          existing.billingAccounts = this.normalizeBillingAccounts(dto.billingAccounts);
           break;
         default:
           (existing as unknown as Record<string, unknown>)[field] = dto[field] ?? null;
@@ -334,6 +341,23 @@ export class ClientsService {
       ClientsService.ACCOUNTANT_FIELDS.forEach((field) => fields.add(field));
     }
     return fields;
+  }
+
+  // Cada cuenta necesita razón social; las nuevas (sin id) reciben uno. Lista vacía = ninguna.
+  private normalizeBillingAccounts(value: unknown): ClientEntity['billingAccounts'] {
+    if (value === undefined || value === null) return null;
+    if (!Array.isArray(value)) {
+      throw new BadRequestException('Las cuentas para facturar tienen que ser una lista.');
+    }
+    const sinRazonSocial = (value as unknown[]).some((c) => {
+      const razonSocial = (c as { razonSocial?: unknown } | null)?.razonSocial;
+      return typeof razonSocial !== 'string' || !razonSocial.trim();
+    });
+    if (sinRazonSocial) {
+      throw new BadRequestException('Cada cuenta para facturar necesita su razón social.');
+    }
+    const cuentas = cuentasFacturacionValidas(value, randomUUID);
+    return cuentas.length ? cuentas : null;
   }
 
   private normalizeCurrency(currency: BillingCurrency | undefined): BillingCurrency {

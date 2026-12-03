@@ -146,7 +146,8 @@ export class CuentaCorrienteController {
     @CurrentUser() u: Usuario,
     @Headers('idempotency-key') clave: string | undefined,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { importe?: unknown; fechaEmision?: unknown },
+    @Body()
+    body: { importe?: unknown; fechaEmision?: unknown; cuentaFacturacionId?: unknown },
   ) {
     return this.cc.emitirFacturaDeCargo(
       id,
@@ -225,13 +226,20 @@ export class CuentaCorrienteController {
   /**
    * Emite (sin `adjunto`) o adjunta el comprobante de una imputación que se hizo sin él.
    * Con `documento` ('factura' o 'recibo') se elige qué emitir a un cliente; sin él, el del cliente.
+   * Con `cuentaFacturacionId`, a nombre de otra de sus cuentas.
    */
   @Post('imputaciones/:id/comprobante')
   @HttpCode(200)
   comprobanteDeImputacion(
     @CurrentUser() u: Usuario,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { fechaEmision?: unknown; adjunto?: unknown; documento?: unknown },
+    @Body()
+    body: {
+      fechaEmision?: unknown;
+      adjunto?: unknown;
+      documento?: unknown;
+      cuentaFacturacionId?: unknown;
+    },
   ) {
     return this.cc.comprobanteDeImputacion(id, body ?? {}, u.email);
   }
