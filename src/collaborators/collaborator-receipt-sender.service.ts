@@ -7,7 +7,7 @@ import { ResendService } from '../common/resend.service';
 import { CollaboratorReceiptAcknowledgementService } from './collaborator-receipt-acknowledgement.service';
 import {
   buildCollaboratorReceiptEmailHtml,
-  RECEIPT_CONTACT_EMAIL,
+  RECEIPT_CC_EMAILS,
 } from './collaborator-receipt-email.template';
 import { CollaboratorReceiptService } from './collaborator-receipt.service';
 import type { SendCollaboratorReceiptEmailDto } from './collaborator-receipt.dto';
@@ -39,15 +39,15 @@ export class CollaboratorReceiptSenderService {
       to,
       body.receipt,
     );
+    // Sin repetir en copia a quien ya es el destinatario.
+    const cc = RECEIPT_CC_EMAILS.filter(
+      (email) => email.toLowerCase() !== to.toLowerCase(),
+    );
     let sent = false;
     try {
       sent = await this.resendService.send({
         to: [to],
-        // Sin CC si el destinatario ya es esa casilla, para no duplicar la dirección.
-        cc:
-          to.toLowerCase() === RECEIPT_CONTACT_EMAIL
-            ? undefined
-            : [RECEIPT_CONTACT_EMAIL],
+        cc: cc.length ? cc : undefined,
         subject: `Recibo de pago - ${body.receipt.monthYear}`,
         html: buildCollaboratorReceiptEmailHtml(
           body.receipt,

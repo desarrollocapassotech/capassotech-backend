@@ -6,6 +6,8 @@ import type {
 } from './collaborator-receipt.dto';
 
 export const RECEIPT_CONTACT_EMAIL = 'contacto@capasso.tech';
+// Van en copia de cada recibo que se manda: contacto y Flor (contable).
+export const RECEIPT_CC_EMAILS = [RECEIPT_CONTACT_EMAIL, 'florfoos@gmail.com'];
 export const RECEIPT_ACK_BUTTON_LABEL = '&#10003; Ya recibí el dinero';
 // Verde a propósito: es la única acción del email y tiene que resaltar sobre los
 // tonos carbón y celeste del resto del diseño.
