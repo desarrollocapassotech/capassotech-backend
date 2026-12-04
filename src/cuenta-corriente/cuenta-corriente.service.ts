@@ -1105,6 +1105,14 @@ export class CuentaCorrienteService {
   }
 
   /** TC del mes para convertir; el 1 que devuelve getUsdRate cuando no hay dato no sirve. */
+  /**
+   * Mes cuyo TC se usa por defecto al imputar: el del cargo (el que se cobra), o el del pago si el
+   * cargo no es de un mes. Así un cargo de noviembre se convierte con el TC de noviembre.
+   */
+  private mesDelTc(cargo: CcMovementEntity, fechaPago: string) {
+    return cargo.month ?? fechaPago.slice(0, 7);
+  }
+
   private async tcUtil(mes: string) {
     const { rate, locked } = await this.tipoDeCambio.getUsdRate(mes);
     if (!locked && rate <= 1) {
@@ -2343,7 +2351,7 @@ export class CuentaCorrienteService {
           pago.currency !== cargo.currency ||
           (documento === 'factura' && pago.currency === 'USD');
         const tc = requiereTc
-          ? (tcPedido ?? (await this.tcUtil(pago.date.slice(0, 7))))
+          ? (tcPedido ?? (await this.tcUtil(this.mesDelTc(cargo, pago.date))))
           : tcPedido;
 
         const calculo = calcularImputacion({
@@ -2731,7 +2739,7 @@ export class CuentaCorrienteService {
       pago.currency === 'USD' &&
       !(Number(i.exchangeRate) > 0)
     ) {
-      i.exchangeRate = (await this.tcUtil(pago.date.slice(0, 7))).toFixed(4);
+      i.exchangeRate = (await this.tcUtil(this.mesDelTc(cargo, pago.date))).toFixed(4);
     }
     i.documento = documento;
     i.destinatario = destinatario;
@@ -3134,7 +3142,7 @@ export class CuentaCorrienteService {
       if (!(disponible > EPS)) break;
       const tc =
         dto.moneda !== cargo.currency
-          ? (tcPedido ?? (await this.tcUtil(fecha.slice(0, 7))))
+          ? (tcPedido ?? (await this.tcUtil(this.mesDelTc(cargo, fecha))))
           : tcPedido;
       const calculo = calcularImputacion({
         pendienteCargo: await this.pendienteDe(cargo),
@@ -3231,7 +3239,7 @@ export class CuentaCorrienteService {
     const tcPedido = tcOpcional(dto.tipoCambio);
     const tc =
       pago.currency !== cargo.currency
-        ? (tcPedido ?? (await this.tcUtil(pago.date.slice(0, 7))))
+        ? (tcPedido ?? (await this.tcUtil(this.mesDelTc(cargo, pago.date))))
         : tcPedido;
     const calculo = calcularImputacion({
       importe:
