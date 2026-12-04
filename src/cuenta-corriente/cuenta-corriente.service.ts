@@ -38,7 +38,9 @@ import {
   type CcDestinatario,
   type CcDetalle,
   type CcLineaDetalle,
+  type CcLineaRecibo,
   type CcMoneda,
+  type CcReciboEditado,
   type CcSide,
 } from '../database/entities';
 import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
@@ -62,12 +64,16 @@ import {
   facturaSinAnular,
   facturaVigente,
   lineasDelComprobante,
+  lineasDelRecibo,
   mesesCerrados,
   notaQueAnula,
   netoDeTotal,
   numeroDeComprobante,
   proximoVencimientoSinImputar,
   redondear,
+  reciboEditadoQueSeImprime,
+  reciboEditadoValido,
+  sumaDeLineas,
   type ComprobanteFacturador,
   resolverAjuste,
   type AdicionalRecibo,
@@ -212,6 +218,30 @@ export interface DatosMovimiento {
   adjunto?: unknown;
   /** Cobro de un cliente: a qué otra cuenta suya se emite el comprobante (sin valor, la principal). */
   cuentaFacturacionId?: unknown;
+  /**
+   * Recibos editados en la vista previa, uno por cargo (`cargoId`; null: el de un pago solo por
+   * adicionales). Cada uno tiene que sumar lo que se le imputa (ver `borradorDeRecibos`).
+   */
+  recibos?: unknown;
+}
+
+/** Un recibo que va a salir al imputar, como se imprime si no se lo edita. */
+export interface ReciboBorrador {
+  /** El cargo cuyo recibo es; null: el de un pago a un colaborador solo por adicionales. */
+  cargoId: string | null;
+  concepto: string;
+  side: CcSide;
+  moneda: CcMoneda;
+  /** Fecha de emisión (yyyy-MM-dd). */
+  fecha: string;
+  /** Mes que se liquida, como sale en el recibo ("Noviembre 2026"). */
+  periodo: string;
+  nombre: string;
+  /** Solo en los de colaboradores (en los de clientes no se imprime). */
+  medioPago: string | null;
+  lineas: CcLineaRecibo[];
+  /** Lo que se paga: las líneas tienen que sumar esto. */
+  total: number;
 }
 
 export interface DatosImputacion {
@@ -226,6 +256,8 @@ export interface DatosImputacion {
   adjunto?: unknown;
   /** A qué otra cuenta del cliente se emite el comprobante (sin valor, la principal). */
   cuentaFacturacionId?: unknown;
+  /** Recibo editado en la vista previa (líneas, nombre, medio de pago): tiene que sumar lo imputado. */
+  recibo?: unknown;
 }
 
 @Injectable()
@@ -1459,6 +1491,15 @@ export class CuentaCorrienteService {
       }
       await this.adjuntoDe(dto.adjunto, id);
     }
+    // Recibos editados en la vista previa: se validan contra lo que se va a imputar antes de
+    // guardar el pago, así uno que no suma lo pagado no deja nada cargado a medias.
+    const editados =
+      dto.recibos === undefined || dto.recibos === null
+        ? new Map<string, CcReciboEditado>()
+        : this.recibosEditados(
+            previo ? null : await this.planNuevo(dto),
+            dto.recibos,
+          );
     let mov = previo;
     if (!mov) {
       if (Number(dto.importe) < totalAdicionales - EPS) {
@@ -1531,6 +1572,7 @@ export class CuentaCorrienteService {
           },
           `${clave}-${cargo.id.slice(0, 8)}`,
           email,
+          editados.get(cargo.id),
         ).catch((err: Error) => {
           // El cobro ya está guardado: lo que no se pudo imputar queda a cuenta y se informa.
           if (err instanceof BadRequestException) return null;
@@ -1546,7 +1588,17 @@ export class CuentaCorrienteService {
         dto.emitir !== false,
         typeof dto.fechaEmision === 'string' ? dto.fechaEmision : mov.date,
       );
-      if (principal) resultados.push(principal);
+      if (principal) {
+        // Pago solo por adicionales: su recibo es el de la primera imputación.
+        const editado = editados.get('');
+        if (editado) {
+          await this.imputaciones.update(
+            { id: principal.id },
+            { reciboEditado: editado as never },
+          );
+        }
+        resultados.push(principal);
+      }
     }
     return {
       id: mov.id,
@@ -2151,7 +2203,13 @@ export class CuentaCorrienteService {
     };
   }
 
-  async imputar(dto: DatosImputacion, clave: string, email?: string) {
+  async imputar(
+    dto: DatosImputacion,
+    clave: string,
+    email?: string,
+    /** Ya validado contra lo que se imputa (lo pasa `crearMovimiento`). */
+    reciboYaValidado?: CcReciboEditado,
+  ) {
     const previa = await this.imputaciones.findOneBy({ idempotencyKey: clave });
     if (previa) return this.emitirSiFalta(previa, email);
     if (typeof dto?.pagoId !== 'string' || typeof dto?.cargoId !== 'string') {
@@ -2191,6 +2249,13 @@ export class CuentaCorrienteService {
       }
       await this.revisarComprobantes([cargoInicial], email);
     }
+    // Recibo editado en la vista previa: tiene que sumar justo lo que se va a imputar.
+    const reciboEditado =
+      dto.recibo === undefined || dto.recibo === null
+        ? (reciboYaValidado ?? null)
+        : (this.recibosEditados(await this.planExistente(dto), [
+            { ...(dto.recibo as object), cargoId },
+          ]).get(cargoId) ?? null);
 
     const emitirPedido = dto.emitir !== false;
     const tcPedido = tcOpcional(dto.tipoCambio);
@@ -2301,6 +2366,7 @@ export class CuentaCorrienteService {
               documento === 'factura' || documento === 'recibo'
                 ? destinatario
                 : null,
+            reciboEditado: documento === 'recibo' ? reciboEditado : null,
             fechaEmision: documento ? fechaEmision : null,
             idempotencyKey: clave,
             createdBy: email ?? null,
@@ -2749,7 +2815,67 @@ export class CuentaCorrienteService {
     })}`;
   }
 
-  /** Mismo recibo que arma la pantalla de Colaboradores, con lo que se imputó. */
+  /** Lo que se imprime en el recibo de un colaborador. */
+  private dtoReciboColaborador(d: {
+    fecha: string;
+    mes: string;
+    nombre: string;
+    medioPago: string;
+    moneda: CcMoneda;
+    lineas: CcLineaRecibo[];
+  }): GenerateCollaboratorReceiptDto {
+    return {
+      date: this.fechaTexto(d.fecha),
+      fullName: d.nombre,
+      monthYear: nombreMes(d.mes),
+      paymentMethod: d.medioPago,
+      items: d.lineas.map((l) => ({
+        // En el recibo la cantidad va en su propia columna, no en la descripción.
+        description: l.descripcion,
+        quantity: l.cantidad,
+        amount: this.montoTexto(l.importe, d.moneda),
+      })),
+      total: this.montoTexto(sumaDeLineas(d.lineas), d.moneda),
+      currency: d.moneda,
+    };
+  }
+
+  /** El recibo de un cliente lo arma el Facturador, con sus datos (o los de la otra cuenta). */
+  private async pdfReciboCliente(
+    d: {
+      clienteId: string;
+      mes: string | null;
+      moneda: CcMoneda;
+      fecha: string;
+      lineas: CcLineaRecibo[];
+      destinatario: CcDestinatario | null;
+    },
+    email?: string,
+  ) {
+    const { pdf } = await this.facturacion.reciboPdf(
+      {
+        clienteTrackerId: d.clienteId,
+        mes: d.mes ?? undefined,
+        moneda: d.moneda,
+        fecha: d.fecha,
+        lineas: d.lineas.map((l) => ({
+          descripcion: l.cantidad
+            ? `${l.descripcion} (${l.cantidad})`
+            : l.descripcion,
+          cantidad: 1,
+          unidad: 'SERVICIO',
+          precioUnitario: l.importe,
+        })),
+      },
+      email,
+      // Se pudo elegir recibo para un cliente al que se le factura: el recibo ya existe.
+      true,
+      d.destinatario,
+    );
+    return { buffer: pdf.buffer, tipo: pdf.tipo };
+  }
+
+  /** Mismo recibo que arma la pantalla de Colaboradores, con lo que se imputó (o lo editado). */
   private async datosReciboColaborador(i: CcImputationEntity): Promise<{
     dto: GenerateCollaboratorReceiptDto;
     colaborador: CollaboratorEntity;
@@ -2761,14 +2887,6 @@ export class CuentaCorrienteService {
     const colaborador = await this.colaboradores.findOneByOrFail({
       id: cargo.collaboratorId!,
     });
-    const total = Number(i.paymentAmount);
-    const lineas = lineasDelComprobante(
-      cargo.detail?.lineas ?? [],
-      total,
-      this.cancelaEntero(i, cargo),
-      this.conceptoParcial(cargo),
-    );
-    const origen = cargo.detail?.lineas ?? [];
     const fecha = i.fechaEmision ?? hoyArgentina();
     const adicionales = await this.imputaciones.findBy({
       reciboDe: i.id,
@@ -2779,35 +2897,32 @@ export class CuentaCorrienteService {
           id: In(adicionales.map((a) => a.cargoId)),
         })
       : [];
-    const totalRecibo =
-      total + adicionales.reduce((t, a) => t + Number(a.paymentAmount), 0);
+    const lineas = lineasDelRecibo(
+      cargo.detail?.lineas ?? [],
+      Number(i.paymentAmount),
+      this.cancelaEntero(i, cargo),
+      this.conceptoParcial(cargo),
+      adicionales.map((a) => ({
+        descripcion:
+          cargosAdicionales.find((c) => c.id === a.cargoId)?.concept ?? '',
+        importe: Number(a.paymentAmount),
+      })),
+    );
+    const editado = reciboEditadoQueSeImprime(
+      i.reciboEditado,
+      sumaDeLineas(lineas),
+    );
+    const medioPago = pago.paymentMethod ?? colaborador.paymentMethod ?? '';
     return {
       colaborador,
-      dto: {
-        date: this.fechaTexto(fecha),
-        fullName: colaborador.name,
-        monthYear: nombreMes(cargo.month ?? fecha.slice(0, 7)),
-        paymentMethod: pago.paymentMethod ?? colaborador.paymentMethod ?? '',
-        items: [
-          ...lineas.map((l, n) => ({
-            // En el recibo la cantidad va en su propia columna, no en la descripción.
-            description:
-              lineas.length === origen.length
-                ? origen[n].descripcion
-                : l.descripcion,
-            quantity: lineas.length === origen.length ? origen[n].cantidad : '',
-            amount: this.montoTexto(l.importe, pago.currency),
-          })),
-          ...adicionales.map((a) => ({
-            description:
-              cargosAdicionales.find((c) => c.id === a.cargoId)?.concept ?? '',
-            quantity: '',
-            amount: this.montoTexto(Number(a.paymentAmount), pago.currency),
-          })),
-        ],
-        total: this.montoTexto(totalRecibo, pago.currency),
-        currency: pago.currency,
-      },
+      dto: this.dtoReciboColaborador({
+        fecha,
+        mes: cargo.month ?? fecha.slice(0, 7),
+        nombre: editado?.nombre ?? colaborador.name,
+        medioPago: editado?.medioPago ?? medioPago,
+        moneda: pago.currency,
+        lineas: editado?.lineas ?? lineas,
+      }),
     };
   }
 
@@ -2831,26 +2946,415 @@ export class CuentaCorrienteService {
       total,
       this.cancelaEntero(i, cargo),
       this.conceptoParcial(cargo),
-    );
-    const { pdf } = await this.facturacion.reciboPdf(
+    ).map((l) => ({ ...l, cantidad: '' }));
+    return this.pdfReciboCliente(
       {
-        clienteTrackerId: cargo.clientId,
-        mes: cargo.month ?? undefined,
+        clienteId: cargo.clientId!,
+        mes: cargo.month,
         moneda: pago.currency,
         fecha: i.fechaEmision ?? hoyArgentina(),
-        lineas: lineas.map((l) => ({
-          descripcion: l.descripcion,
-          cantidad: 1,
-          unidad: 'SERVICIO',
-          precioUnitario: l.importe,
-        })),
+        lineas:
+          reciboEditadoQueSeImprime(i.reciboEditado, total)?.lineas ?? lineas,
+        destinatario: i.destinatario,
       },
       email,
-      // Se pudo elegir recibo para un cliente al que se le factura: el recibo ya existe.
-      true,
-      i.destinatario,
     );
-    return { buffer: pdf.buffer, tipo: pdf.tipo };
+  }
+
+  // ── Vista previa del recibo, antes de imputar ────────────────────────────
+
+  /** Lo pendiente de un cargo, descontados créditos e imputaciones vigentes. */
+  private async pendienteDe(cargo: CcMovementEntity) {
+    const [imputadas, creditos] = await Promise.all([
+      this.imputaciones.findBy({ cargoId: cargo.id, reversedAt: IsNull() }),
+      this.movimientos.findBy({ parentId: cargo.id, tipo: 'credito' }),
+    ]);
+    return redondear(
+      Number(cargo.amount) -
+        creditos.reduce((t, c) => t + Number(c.amount), 0) -
+        imputadas.reduce((t, i) => t + Number(i.amount), 0),
+    );
+  }
+
+  /** Si al imputar este cargo sale un recibo. Espejo de `documentoDe`, sin sus errores. */
+  private async saleRecibo(cargo: CcMovementEntity, emitir: boolean) {
+    if (!emitir) return false;
+    if (cargo.side === 'colaborador') return true;
+    if (cargo.comprobantesPrevios?.length) return false;
+    const entidad = await this.clientes.findOneByOrFail({
+      id: cargo.clientId!,
+    });
+    return datosCliente(entidad).documento === 'recibo';
+  }
+
+  private async borrador(d: {
+    cargo: CcMovementEntity | null;
+    side: CcSide;
+    cuentaId: string;
+    moneda: CcMoneda;
+    importePago: number;
+    importeCargo: number;
+    adicionales: AdicionalRecibo[];
+    fecha: string;
+    medioPago: string | null;
+    cuentaFacturacionId: unknown;
+  }): Promise<ReciboBorrador> {
+    const cargo = d.cargo;
+    const cancelaEntero =
+      cargo !== null &&
+      Math.abs(d.importeCargo - Number(cargo.amount)) <= EPS;
+    const conceptoParcial = cargo ? this.conceptoParcial(cargo) : '';
+    let lineas: CcLineaRecibo[];
+    let nombre: string;
+    if (d.side === 'colaborador') {
+      lineas = cargo
+        ? lineasDelRecibo(
+            cargo.detail?.lineas ?? [],
+            d.importePago,
+            cancelaEntero,
+            conceptoParcial,
+            d.adicionales,
+          )
+        : // Pago solo por adicionales: el recibo son ellos.
+          d.adicionales.map((a) => ({
+            descripcion: a.descripcion,
+            cantidad: '',
+            importe: redondear(a.importe),
+          }));
+      const colaborador = await this.colaboradores.findOneByOrFail({
+        id: d.cuentaId,
+      });
+      nombre = colaborador.name;
+    } else {
+      lineas = lineasDelComprobante(
+        cargo!.detail?.lineas ?? [],
+        d.importePago,
+        cancelaEntero,
+        conceptoParcial,
+      ).map((l) => ({ ...l, cantidad: '' }));
+      const destinatario = await this.destinatarioDe(
+        cargo!,
+        d.cuentaFacturacionId,
+      );
+      const entidad = await this.clientes.findOneByOrFail({ id: d.cuentaId });
+      nombre = destinatario?.razonSocial ?? datosCliente(entidad).razonSocial;
+    }
+    return {
+      cargoId: cargo?.id ?? null,
+      concepto: cargo?.concept ?? 'Adicionales',
+      side: d.side,
+      moneda: d.moneda,
+      fecha: d.fecha,
+      periodo: nombreMes(cargo?.month ?? d.fecha.slice(0, 7)),
+      nombre,
+      medioPago: d.side === 'colaborador' ? (d.medioPago ?? '') : null,
+      lineas,
+      total: sumaDeLineas(lineas),
+    };
+  }
+
+  /**
+   * Los recibos que van a salir al imputar, sin guardar nada: los mismos importes que calcula
+   * `crearMovimiento` (con `nuevo`) o `imputar` (con `existente`). Las facturas no entran.
+   */
+  async borradorDeRecibos(body: {
+    nuevo?: DatosMovimiento;
+    existente?: DatosImputacion;
+  }): Promise<ReciboBorrador[]> {
+    if (body?.existente) return this.planExistente(body.existente);
+    if (body?.nuevo) return this.planNuevo(body.nuevo);
+    throw new BadRequestException('Falta el pago a imputar.');
+  }
+
+  private async planNuevo(dto: DatosMovimiento): Promise<ReciboBorrador[]> {
+    const { side, id } = this.validarCuenta(dto?.side, dto?.cuentaId);
+    if (dto.tipo !== undefined && dto.tipo !== 'pago') return [];
+    if (!monedaValida(dto.moneda)) {
+      throw new BadRequestException('moneda debe ser USD o ARS.');
+    }
+    const importe = importeValido(dto.importe);
+    const fecha = fechaValida(dto.fecha);
+    const adicionales = adicionalesValidos(dto.adicionales);
+    if (!adicionales) {
+      throw new BadRequestException(
+        'Cada adicional del recibo necesita descripción e importe mayor a cero.',
+      );
+    }
+    const emitir =
+      dto.emitir !== false && (dto.adjunto === undefined || dto.adjunto === null);
+    if (!emitir) return [];
+    const fechaEmision = dto.fechaEmision
+      ? fechaValida(dto.fechaEmision, 'La fecha de emisión')
+      : hoyArgentina();
+    const tcPedido = tcOpcional(dto.tipoCambio);
+    const cargoIds = Array.isArray(dto.imputarACargoIds)
+      ? dto.imputarACargoIds.filter((x): x is string => typeof x === 'string')
+      : [];
+    const cargos = (
+      cargoIds.length ? await this.movimientos.findBy({ id: In(cargoIds) }) : []
+    )
+      .filter(
+        (c) =>
+          c.tipo === 'cargo' &&
+          c.side === side &&
+          (side === 'cliente' ? c.clientId : c.collaboratorId) === id,
+      )
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          a.createdAt.getTime() - b.createdAt.getTime(),
+      );
+    // Como `crearMovimiento`: primero los adicionales, lo que queda va a los cargos.
+    let disponible = redondear(
+      importe - adicionales.reduce((t, a) => t + a.importe, 0),
+    );
+    const tramos: Array<{
+      cargo: CcMovementEntity;
+      importePago: number;
+      importeCargo: number;
+    }> = [];
+    for (const cargo of cargos) {
+      if (!(disponible > EPS)) break;
+      const tc =
+        dto.moneda !== cargo.currency
+          ? (tcPedido ?? (await this.tcUtil(fecha.slice(0, 7))))
+          : tcPedido;
+      const calculo = calcularImputacion({
+        pendienteCargo: await this.pendienteDe(cargo),
+        disponiblePago: disponible,
+        monedaCargo: cargo.currency,
+        monedaPago: dto.moneda,
+        tc,
+      });
+      if (!calculo) continue;
+      disponible = redondear(disponible - calculo.importePago);
+      if (await this.saleRecibo(cargo, true)) {
+        tramos.push({ cargo, ...calculo });
+      }
+    }
+    const medioPago =
+      typeof dto.formaPago === 'string' && dto.formaPago.trim()
+        ? dto.formaPago.trim().slice(0, 200)
+        : side === 'colaborador'
+          ? ((await this.colaboradores.findOneBy({ id }))?.paymentMethod ??
+            null)
+          : null;
+    const comunes = {
+      side,
+      cuentaId: id,
+      moneda: dto.moneda,
+      fecha: fechaEmision,
+      medioPago,
+      cuentaFacturacionId: dto.cuentaFacturacionId,
+    };
+    const recibos: ReciboBorrador[] = [];
+    for (const [n, t] of tramos.entries()) {
+      recibos.push(
+        await this.borrador({
+          ...comunes,
+          cargo: t.cargo,
+          importePago: t.importePago,
+          importeCargo: t.importeCargo,
+          // Los adicionales salen en el último recibo (ver `unirAdicionalesAlRecibo`).
+          adicionales:
+            side === 'colaborador' && n === tramos.length - 1 ? adicionales : [],
+        }),
+      );
+    }
+    if (side === 'colaborador' && adicionales.length && !tramos.length) {
+      recibos.push(
+        await this.borrador({
+          ...comunes,
+          // Sin cargos, el recibo sale con la fecha del pago si no se eligió otra.
+          fecha:
+            typeof dto.fechaEmision === 'string' ? fechaEmision : fecha,
+          cargo: null,
+          importePago: 0,
+          importeCargo: 0,
+          adicionales,
+        }),
+      );
+    }
+    return recibos;
+  }
+
+  private async planExistente(dto: DatosImputacion): Promise<ReciboBorrador[]> {
+    if (typeof dto?.pagoId !== 'string' || typeof dto?.cargoId !== 'string') {
+      throw new BadRequestException('Elegí el pago y el cargo.');
+    }
+    const [pago, cargo] = await Promise.all([
+      this.movimientos.findOneBy({ id: dto.pagoId }),
+      this.movimientos.findOneBy({ id: dto.cargoId }),
+    ]);
+    if (!pago || !cargo) {
+      throw new NotFoundException('Pago o cargo no encontrado.');
+    }
+    if (
+      pago.tipo !== 'pago' ||
+      cargo.tipo !== 'cargo' ||
+      pago.side !== cargo.side ||
+      pago.clientId !== cargo.clientId ||
+      pago.collaboratorId !== cargo.collaboratorId
+    ) {
+      throw new BadRequestException('Se imputa un pago a un cargo de la misma cuenta.');
+    }
+    const emitir =
+      dto.emitir !== false &&
+      (dto.adjunto === undefined || dto.adjunto === null) &&
+      pago.origen !== 'saldo_inicial';
+    if (!(await this.saleRecibo(cargo, emitir))) return [];
+    const usadas = await this.imputaciones.findBy({
+      pagoId: pago.id,
+      reversedAt: IsNull(),
+    });
+    const disponible = redondear(
+      Number(pago.amount) -
+        usadas.reduce((t, i) => t + Number(i.paymentAmount), 0),
+    );
+    const tcPedido = tcOpcional(dto.tipoCambio);
+    const tc =
+      pago.currency !== cargo.currency
+        ? (tcPedido ?? (await this.tcUtil(pago.date.slice(0, 7))))
+        : tcPedido;
+    const calculo = calcularImputacion({
+      importe:
+        dto.importe === undefined || dto.importe === null || dto.importe === ''
+          ? undefined
+          : importeValido(dto.importe),
+      pendienteCargo: await this.pendienteDe(cargo),
+      disponiblePago: disponible,
+      monedaCargo: cargo.currency,
+      monedaPago: pago.currency,
+      tc,
+    });
+    if (!calculo) return [];
+    const colaborador =
+      cargo.side === 'colaborador'
+        ? await this.colaboradores.findOneBy({ id: cargo.collaboratorId! })
+        : null;
+    return [
+      await this.borrador({
+        cargo,
+        side: cargo.side,
+        cuentaId: (cargo.clientId ?? cargo.collaboratorId)!,
+        moneda: pago.currency,
+        importePago: calculo.importePago,
+        importeCargo: calculo.importeCargo,
+        adicionales: [],
+        fecha: dto.fechaEmision
+          ? fechaValida(dto.fechaEmision, 'La fecha de emisión')
+          : hoyArgentina(),
+        medioPago: pago.paymentMethod ?? colaborador?.paymentMethod ?? null,
+        cuentaFacturacionId: dto.cuentaFacturacionId,
+      }),
+    ];
+  }
+
+  /**
+   * Recibos editados, por cargo ('' para el de un pago solo por adicionales). Con `plan`, cada uno
+   * tiene que ser de un recibo que va a salir y sumar justo lo que se paga. Sin `plan` (un
+   * reintento del mismo pago) solo se revisa que estén bien cargados: al imprimir, uno que no
+   * sume el total no se usa.
+   */
+  private recibosEditados(plan: ReciboBorrador[] | null, valor: unknown) {
+    if (!Array.isArray(valor)) {
+      throw new BadRequestException('Los recibos editados tienen que ser una lista.');
+    }
+    const editados = new Map<string, CcReciboEditado>();
+    for (const item of valor as Array<Record<string, unknown> | null>) {
+      const cargoId = typeof item?.cargoId === 'string' ? item.cargoId : null;
+      const editado = reciboEditadoValido(item);
+      if (!editado) continue;
+      if ('error' in editado) throw new BadRequestException(editado.error);
+      if (plan) {
+        const recibo = plan.find((r) => r.cargoId === cargoId);
+        if (!recibo) {
+          throw new ConflictException(
+            'Cambió lo que se va a imputar: volvé a armar la vista previa del recibo.',
+          );
+        }
+        const suma = sumaDeLineas(editado.lineas);
+        if (Math.abs(suma - recibo.total) > EPS) {
+          throw new BadRequestException(
+            `El recibo de ${recibo.concepto} tiene que sumar ${this.montoTexto(recibo.total, recibo.moneda)} ${recibo.moneda} (lo que se paga), y suma ${this.montoTexto(suma, recibo.moneda)}.`,
+          );
+        }
+        // En el de un cliente el nombre y el medio de pago no se imprimen: los pone el Facturador.
+        if (recibo.side === 'cliente') {
+          delete editado.nombre;
+          delete editado.medioPago;
+        }
+      }
+      editados.set(cargoId ?? '', editado);
+    }
+    return editados;
+  }
+
+  /** El PDF del recibo tal como quedó en la vista previa, sin guardar nada. */
+  async pdfVistaPrevia(
+    body: {
+      side?: unknown;
+      cuentaId?: unknown;
+      cargoId?: unknown;
+      moneda?: unknown;
+      fecha?: unknown;
+      recibo?: unknown;
+      cuentaFacturacionId?: unknown;
+    },
+    email?: string,
+  ) {
+    const { side, id } = this.validarCuenta(body?.side, body?.cuentaId);
+    if (!monedaValida(body.moneda)) {
+      throw new BadRequestException('moneda debe ser USD o ARS.');
+    }
+    const fecha = fechaValida(body.fecha, 'La fecha de emisión');
+    const editado = reciboEditadoValido(body.recibo);
+    if (!editado) throw new BadRequestException('Faltan las líneas del recibo.');
+    if ('error' in editado) throw new BadRequestException(editado.error);
+    const cargo =
+      typeof body.cargoId === 'string'
+        ? await this.movimientos.findOneBy({ id: body.cargoId })
+        : null;
+    if (
+      cargo &&
+      (cargo.side !== side ||
+        (side === 'cliente' ? cargo.clientId : cargo.collaboratorId) !== id)
+    ) {
+      throw new BadRequestException('El cargo es de otra cuenta.');
+    }
+    const mes = cargo?.month ?? fecha.slice(0, 7);
+    if (side === 'colaborador') {
+      const colaborador = await this.colaboradores.findOneBy({ id });
+      if (!colaborador) throw new NotFoundException('Cuenta no encontrada.');
+      return {
+        buffer: await this.recibosColaborador.generate(
+          this.dtoReciboColaborador({
+            fecha,
+            mes,
+            nombre: editado.nombre ?? colaborador.name,
+            medioPago: editado.medioPago ?? '',
+            moneda: body.moneda,
+            lineas: editado.lineas,
+          }),
+        ),
+        tipo: 'application/pdf',
+      };
+    }
+    if (!cargo) throw new BadRequestException('Elegí el cargo del recibo.');
+    return this.pdfReciboCliente(
+      {
+        clienteId: id,
+        mes: cargo.month,
+        moneda: body.moneda,
+        fecha,
+        lineas: editado.lineas,
+        destinatario: await this.destinatarioDe(
+          cargo,
+          body.cuentaFacturacionId,
+        ),
+      },
+      email,
+    );
   }
 
   /** Envío explícito: nunca sale un email solo por imputar. */

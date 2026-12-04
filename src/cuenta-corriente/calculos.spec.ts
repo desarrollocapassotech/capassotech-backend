@@ -12,10 +12,14 @@ import {
   facturaVigente,
   fechaDeCuota,
   lineasDelComprobante,
+  lineasDelRecibo,
   mesesCerrados,
   netoDeTotal,
   proximoVencimientoSinImputar,
+  reciboEditadoQueSeImprime,
+  reciboEditadoValido,
   resolverAjuste,
+  sumaDeLineas,
 } from './calculos';
 
 describe('proximoVencimientoSinImputar', () => {
@@ -397,5 +401,65 @@ describe('resolverAjuste', () => {
     expect(
       resolverAjuste(130, 100, [{ id: 'x', importe: 20, imputado: true }]),
     ).toEqual({ accion: 'crear', importe: 10 });
+  });
+});
+
+describe('recibo editado', () => {
+  const origen = [
+    { descripcion: 'Proyecto A', cantidad: '10 h', importe: 100 },
+    { descripcion: 'Proyecto B', cantidad: '5 h', importe: 50 },
+  ];
+
+  it('sin editar: el detalle del cargo con la cantidad aparte, y los adicionales al final', () => {
+    expect(
+      lineasDelRecibo(origen, 150, true, 'Pago a cuenta', [
+        { descripcion: 'Bono', importe: 20 },
+      ]),
+    ).toEqual([
+      { descripcion: 'Proyecto A', cantidad: '10 h', importe: 100 },
+      { descripcion: 'Proyecto B', cantidad: '5 h', importe: 50 },
+      { descripcion: 'Bono', cantidad: '', importe: 20 },
+    ]);
+  });
+
+  it('un pago parcial va en una sola línea', () => {
+    expect(lineasDelRecibo(origen, 60, false, 'Pago a cuenta - X')).toEqual([
+      { descripcion: 'Pago a cuenta - X', cantidad: '', importe: 60 },
+    ]);
+  });
+
+  it('valida lo que llega del formulario', () => {
+    expect(reciboEditadoValido(undefined)).toBeNull();
+    expect(reciboEditadoValido({ lineas: [] })).toHaveProperty('error');
+    expect(
+      reciboEditadoValido({ lineas: [{ descripcion: ' ', importe: 1 }] }),
+    ).toHaveProperty('error');
+    expect(
+      reciboEditadoValido({ lineas: [{ descripcion: 'x', importe: -1 }] }),
+    ).toHaveProperty('error');
+    expect(
+      reciboEditadoValido({
+        nombre: ' Ana ',
+        medioPago: 'Transferencia',
+        lineas: [{ descripcion: ' Horas ', cantidad: ' 3 h ', importe: '10.005' }],
+      }),
+    ).toEqual({
+      nombre: 'Ana',
+      medioPago: 'Transferencia',
+      lineas: [{ descripcion: 'Horas', cantidad: '3 h', importe: 10.01 }],
+    });
+  });
+
+  it('solo se imprime si suma justo el total', () => {
+    const editado = {
+      lineas: [
+        { descripcion: 'a', cantidad: '', importe: 99.99 },
+        { descripcion: 'b', cantidad: '', importe: 50.01 },
+      ],
+    };
+    expect(sumaDeLineas(editado.lineas)).toBe(150);
+    expect(reciboEditadoQueSeImprime(editado, 150)).toBe(editado);
+    expect(reciboEditadoQueSeImprime(editado, 151)).toBeNull();
+    expect(reciboEditadoQueSeImprime(null, 150)).toBeNull();
   });
 });

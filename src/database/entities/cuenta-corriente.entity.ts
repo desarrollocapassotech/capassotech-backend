@@ -37,6 +37,23 @@ export interface CcDestinatario {
   domicilio: string | null;
 }
 
+/** Línea de un recibo tal como sale impresa. `cantidad` es texto ("40 h"); vacía, no se imprime. */
+export interface CcLineaRecibo {
+  descripcion: string;
+  cantidad: string;
+  importe: number;
+}
+
+/**
+ * Recibo editado antes de emitirlo: lo que se imprime y se manda en vez de lo que sale del cargo.
+ * Las líneas suman lo pagado; el nombre y el medio de pago son solo de los recibos de colaboradores.
+ */
+export interface CcReciboEditado {
+  lineas: CcLineaRecibo[];
+  nombre?: string;
+  medioPago?: string;
+}
+
 /**
  * Factura que cubre un cargo sin pasar por una imputación: hecha por fuera, emitida antes de cobrar
  * o un comprobante adjunto (emitido afuera, con su archivo; no está en el Facturador).
@@ -321,6 +338,10 @@ export class CcImputationEntity {
    */
   @Column({ type: 'jsonb', nullable: true })
   destinatario: CcDestinatario | null;
+
+  /** Recibo editado en la vista previa (null: sale como lo arma el cargo). Solo en el que se imprime. */
+  @Column({ name: 'recibo_editado', type: 'jsonb', nullable: true })
+  reciboEditado: CcReciboEditado | null;
 
   @Column({ name: 'comprobante_id', type: 'text', nullable: true })
   comprobanteId: string | null;
