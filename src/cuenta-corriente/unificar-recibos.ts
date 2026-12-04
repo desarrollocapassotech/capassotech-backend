@@ -74,28 +74,50 @@ export function montoDeTexto(texto: string): number | null {
   return limpio && Number.isFinite(n) && n > 0 ? n : null;
 }
 
+interface AcuseDeRecibo {
+  monthYear: string;
+  total: string;
+  currency: string | null;
+  acknowledgedAt: Date | null;
+}
+
+/** El acuse es de este recibo: se cruza por mes, moneda e importe (guarda los datos como texto). */
+const esDelRecibo = (
+  a: AcuseDeRecibo,
+  mes: string,
+  total: number,
+  moneda: Moneda,
+) =>
+  a.currency === moneda &&
+  mesDeTexto(a.monthYear) === mes &&
+  Math.abs((montoDeTexto(a.total) ?? 0) - total) <= EPS;
+
 /**
- * ¿El colaborador confirmó que recibió este pago? El acuse guarda los datos del recibo como texto,
- * así que se cruza por mes, moneda e importe. Reenviar un recibo genera otro acuse: alcanza con uno.
+ * ¿El colaborador confirmó que recibió este pago? Reenviar un recibo genera otro acuse: alcanza
+ * con uno confirmado.
  */
 export function reciboConfirmado(
-  acuses: Array<{
-    monthYear: string;
-    total: string;
-    currency: string | null;
-    acknowledgedAt: Date | null;
-  }>,
+  acuses: AcuseDeRecibo[],
   mes: string,
   total: number,
   moneda: Moneda,
 ): boolean {
   return acuses.some(
-    (a) =>
-      a.acknowledgedAt &&
-      a.currency === moneda &&
-      mesDeTexto(a.monthYear) === mes &&
-      Math.abs((montoDeTexto(a.total) ?? 0) - total) <= EPS,
+    (a) => a.acknowledgedAt && esDelRecibo(a, mes, total, moneda),
   );
+}
+
+/**
+ * ¿Ya se le mandó este recibo por email? Cada envío que sale bien deja un acuse (si falla, se
+ * borra), también los que se mandaban desde la pantalla de Colaboradores.
+ */
+export function reciboEnviado(
+  acuses: AcuseDeRecibo[],
+  mes: string,
+  total: number,
+  moneda: Moneda,
+): boolean {
+  return acuses.some((a) => esDelRecibo(a, mes, total, moneda));
 }
 
 export function unificarRecibos(

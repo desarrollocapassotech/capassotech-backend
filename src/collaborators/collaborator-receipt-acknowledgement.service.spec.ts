@@ -31,11 +31,11 @@ function setup(env: Record<string, string> = {}) {
 }
 
 describe('CollaboratorReceiptAcknowledgementService', () => {
-  it('la primera confirmación avisa a contacto@capasso.tech', async () => {
+  it('la primera confirmación avisa a contacto y a Flor', async () => {
     const { service, resend } = setup();
     await expect(service.acknowledge(ID)).resolves.toBe(RECORD);
     expect(resend.send).toHaveBeenCalledTimes(1);
-    expect(resend.send.mock.calls[0][0].to).toEqual(['contacto@capasso.tech']);
+    expect(resend.send.mock.calls[0][0].to).toEqual(['contacto@capasso.tech', 'florfoos@gmail.com']);
   });
 
   it('una confirmación repetida no vuelve a avisar', async () => {
