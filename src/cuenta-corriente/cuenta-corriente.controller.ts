@@ -275,6 +275,32 @@ export class CuentaCorrienteController {
     res.send(r.buffer);
   }
 
+  /**
+   * Los recibos que van a salir al imputar (`nuevo`: lo mismo que POST movimientos; `existente`:
+   * lo mismo que POST imputaciones), como se imprimen si no se editan. No guarda nada.
+   */
+  @Post('recibos/borrador')
+  @HttpCode(200)
+  borradorDeRecibos(
+    @Body() body: { nuevo?: DatosMovimiento; existente?: DatosImputacion },
+  ) {
+    return this.cc.borradorDeRecibos(body ?? {});
+  }
+
+  /** PDF de un recibo armado en la vista previa, antes de emitirlo. No guarda nada. */
+  @Post('recibos/vista-previa.pdf')
+  @HttpCode(200)
+  async vistaPreviaRecibo(
+    @CurrentUser() u: Usuario,
+    @Body() body: Record<string, unknown>,
+    @Res() res: Response,
+  ) {
+    const r = await this.cc.pdfVistaPrevia(body ?? {}, u.email);
+    res.setHeader('Content-Type', r.tipo);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(r.buffer);
+  }
+
   @Post('imputaciones/:id/recibo/email')
   @HttpCode(200)
   enviarRecibo(

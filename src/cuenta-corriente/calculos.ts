@@ -4,6 +4,8 @@
 import type {
   CcComprobanteAnulado,
   CcComprobantePrevio,
+  CcLineaRecibo,
+  CcReciboEditado,
 } from '../database/entities/cuenta-corriente.entity';
 
 export type Moneda = 'USD' | 'ARS';
@@ -180,6 +182,107 @@ export function lineasDelComprobante(
       importe,
     };
   });
+}
+
+/**
+ * Líneas del recibo de una imputación, como salen si no se editan: las del comprobante, con la
+ * cantidad en su columna cuando van con el detalle del cargo, y después los adicionales.
+ */
+export function lineasDelRecibo(
+  origen: LineaOrigen[],
+  total: number,
+  cancelaCargoEntero: boolean,
+  conceptoParcial: string,
+  adicionales: Array<{ descripcion: string; importe: number }> = [],
+): CcLineaRecibo[] {
+  const lineas = lineasDelComprobante(
+    origen,
+    total,
+    cancelaCargoEntero,
+    conceptoParcial,
+  );
+  const conDetalle = lineas.length === origen.length;
+  return [
+    ...lineas.map((l, n) => ({
+      descripcion: conDetalle ? origen[n].descripcion : l.descripcion,
+      cantidad: conDetalle ? origen[n].cantidad : '',
+      importe: l.importe,
+    })),
+    ...adicionales.map((a) => ({
+      descripcion: a.descripcion,
+      cantidad: '',
+      importe: redondear(a.importe),
+    })),
+  ];
+}
+
+export const sumaDeLineas = (lineas: Array<{ importe: number }>) =>
+  redondear(lineas.reduce((t, l) => t + l.importe, 0));
+
+const MAX_LINEAS_RECIBO = 50;
+
+/**
+ * Recibo editado que llega del formulario. `null`: no se editó. Error (texto): está mal cargado.
+ * No mira el total: eso depende de cuánto se impute (ver `reciboEditadoQueSeImprime`).
+ */
+export function reciboEditadoValido(
+  valor: unknown,
+): CcReciboEditado | null | { error: string } {
+  if (valor === undefined || valor === null) return null;
+  const v = valor as Record<string, unknown>;
+  if (typeof v !== 'object' || !Array.isArray(v.lineas)) {
+    return { error: 'El recibo editado necesita sus líneas.' };
+  }
+  if (!v.lineas.length || v.lineas.length > MAX_LINEAS_RECIBO) {
+    return {
+      error: `El recibo tiene que tener entre 1 y ${MAX_LINEAS_RECIBO} líneas.`,
+    };
+  }
+  const lineas: CcLineaRecibo[] = [];
+  for (const item of v.lineas as Array<Record<string, unknown> | null>) {
+    const descripcion =
+      typeof item?.descripcion === 'string' ? item.descripcion.trim() : '';
+    const cantidad =
+      typeof item?.cantidad === 'string' ? item.cantidad.trim() : '';
+    const importe = Number(item?.importe);
+    if (!descripcion || !Number.isFinite(importe) || importe < 0) {
+      return {
+        error:
+          'Cada línea del recibo necesita descripción e importe (cero o más).',
+      };
+    }
+    lineas.push({
+      descripcion: descripcion.slice(0, 300),
+      cantidad: cantidad.slice(0, 50),
+      importe: redondear(importe),
+    });
+  }
+  const texto = (x: unknown) =>
+    typeof x === 'string' ? x.trim().slice(0, 200) : undefined;
+  const nombre = texto(v.nombre);
+  const medioPago = texto(v.medioPago);
+  if (v.nombre !== undefined && !nombre) {
+    return { error: 'Poné el nombre que sale en el recibo.' };
+  }
+  return {
+    lineas,
+    ...(nombre !== undefined ? { nombre } : {}),
+    ...(medioPago !== undefined ? { medioPago } : {}),
+  };
+}
+
+/**
+ * Lo editado se imprime solo si suma justo el total del recibo: el recibo es lo que baja el saldo,
+ * así que no puede decir otro importe que lo pagado. Si no suma (no debería pasar), sale el de siempre.
+ */
+export function reciboEditadoQueSeImprime(
+  editado: CcReciboEditado | null | undefined,
+  total: number,
+): CcReciboEditado | null {
+  if (!editado?.lineas?.length) return null;
+  return Math.abs(sumaDeLineas(editado.lineas) - redondear(total)) <= EPS
+    ? editado
+    : null;
 }
 
 /** Neto de una línea para que factura A o B dé justo lo cobrado con 21% de IVA. */
