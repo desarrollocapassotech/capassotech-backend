@@ -87,7 +87,7 @@ import {
 } from './leer-comprobante';
 import { cuentaParaPortal } from './portal';
 import { gastoDelMes, partesDelGasto } from '../expenses/gastos';
-import { reciboConfirmado } from './unificar-recibos';
+import { reciboConfirmado, reciboEnviado } from './unificar-recibos';
 
 // Cuenta corriente de clientes y colaboradores. A diferencia de Vialto (donde el cargo nace de
 // la factura), acá el cargo nace de las horas y los abonos del mes, y la factura o el recibo
@@ -581,21 +581,28 @@ export class CuentaCorrienteService {
       side === 'colaborador'
         ? await this.recibosEnviados.findBy({ collaboratorId: id })
         : [];
+    /** Mes, total (con sus adicionales) y moneda con que se cruza el recibo con sus acuses. */
+    const datosDelRecibo = (i: CcImputationEntity) => {
+      const pago = porId.get(i.pagoId)!;
+      const mes =
+        porId.get(i.cargoId)!.month ??
+        (i.fechaEmision ?? pago.date).slice(0, 7);
+      const total = vigentes
+        .filter((x) => x.id === i.id || x.reciboDe === i.id)
+        .reduce((t, x) => t + Number(x.paymentAmount), 0);
+      return [mes, total, pago.currency] as const;
+    };
+    const recibos = vigentes.filter((i) => i.documento === 'recibo');
     const pagosConfirmados = new Set(
-      vigentes
-        .filter((i) => {
-          if (i.documento !== 'recibo') return false;
-          const pago = porId.get(i.pagoId)!;
-          const mes =
-            porId.get(i.cargoId)!.month ??
-            (i.fechaEmision ?? pago.date).slice(0, 7);
-          // El recibo incluye sus adicionales.
-          const total = vigentes
-            .filter((x) => x.id === i.id || x.reciboDe === i.id)
-            .reduce((t, x) => t + Number(x.paymentAmount), 0);
-          return reciboConfirmado(acuses, mes, total, pago.currency);
-        })
+      recibos
+        .filter((i) => reciboConfirmado(acuses, ...datosDelRecibo(i)))
         .map((i) => i.pagoId),
+    );
+    // Recibos que ya se mandaron por email: los demás se pueden mandar desde la fila.
+    const recibosEnviados = new Set(
+      recibos
+        .filter((i) => reciboEnviado(acuses, ...datosDelRecibo(i)))
+        .map((i) => i.id),
     );
 
     return {
@@ -609,8 +616,18 @@ export class CuentaCorrienteService {
       movimientos: movimientos
         .map((m) => {
           const tc = m.month ? tcPorMes.get(m.month) : undefined;
+          const base = this.presentarMovimiento(
+            m,
+            movimientos,
+            imputaciones,
+            porId,
+          );
           return {
-            ...this.presentarMovimiento(m, movimientos, imputaciones, porId),
+            ...base,
+            imputaciones: base.imputaciones.map((i) => ({
+              ...i,
+              reciboEnviado: recibosEnviados.has(i.id),
+            })),
             saldosAcumulados: porFila.get(m.id) ?? {},
             tcMes: tc ? { valor: tc.rate, fijado: tc.locked } : null,
             acuseConfirmado: pagosConfirmados.has(m.id),

@@ -5,7 +5,7 @@ import { IsNull, Repository } from 'typeorm';
 import { buildEmailRowsTable, buildEmailShell } from '../common/email-template.util';
 import { ResendService } from '../common/resend.service';
 import { CollaboratorReceiptAcknowledgementEntity } from '../database/entities';
-import { RECEIPT_CONTACT_EMAIL } from './collaborator-receipt-email.template';
+import { RECEIPT_CC_EMAILS } from './collaborator-receipt-email.template';
 import type { GenerateCollaboratorReceiptDto } from './collaborator-receipt.dto';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,7 +91,8 @@ export class CollaboratorReceiptAcknowledgementService {
     });
     try {
       await this.resendService.send({
-        to: [RECEIPT_CONTACT_EMAIL],
+        // Les llega a quienes van en copia de los recibos: contacto y Flor.
+        to: RECEIPT_CC_EMAILS,
         subject: `${record.fullName} confirmó el pago de ${record.monthYear}`,
         html,
       });
