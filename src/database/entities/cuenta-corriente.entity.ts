@@ -253,6 +253,13 @@ export class CcMovementEntity {
   })
   comprobanteRevisadoAt: Date | null;
 
+  /**
+   * Cobro de cliente que se facturó por fuera sin cargar el comprobante: en el Panel cuenta como
+   * facturado en la fecha del cobro, no como cobrado sin facturar (ver `facturadoDelMes`).
+   */
+  @Column({ name: 'facturado_afuera', type: 'boolean', default: false })
+  facturadoAfuera: boolean;
+
   @Column({ name: 'idempotency_key', type: 'text', nullable: true })
   idempotencyKey: string | null;
 
