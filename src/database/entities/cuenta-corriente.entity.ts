@@ -71,6 +71,11 @@ export interface CcComprobantePrevio {
   moneda: string | null;
   /** HOMOLOGACION: de prueba, sin validez fiscal. */
   ambiente: string | null;
+  /**
+   * Fecha de emisión (yyyy-MM-dd); en un adjunto, el día que se cargó. Las guardadas antes no la
+   * tienen: la del Facturador se completa al pedir lo facturado del mes (ver `facturadoDelMes`).
+   */
+  fecha?: string | null;
 }
 
 /** Factura del cargo anulada con una nota de crédito: ya no lo cubre, pero queda a la vista. */

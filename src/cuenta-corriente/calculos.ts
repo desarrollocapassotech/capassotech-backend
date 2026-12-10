@@ -376,6 +376,7 @@ export function comprobantePrevioDe(
     total: Number.isFinite(total) ? total : null,
     moneda: c.moneda ?? null,
     ambiente: c.ambiente ?? null,
+    fecha: c.fechaEmision?.slice(0, 10) ?? null,
   };
 }
 
