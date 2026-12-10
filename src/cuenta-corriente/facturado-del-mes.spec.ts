@@ -129,6 +129,18 @@ describe('facturadoDelMes', () => {
     ]);
   });
 
+  it('cobro facturado por fuera sin comprobante: va a lo facturado, en la fecha del cobro', () => {
+    const cargos = [mov({ id: 'c1', tipo: 'cargo', date: '2026-11-30' })];
+    const pagos = [
+      mov({ id: 'p1', tipo: 'pago', date: '2026-12-02', amount: '1520000', facturadoAfuera: true }),
+      mov({ id: 'p2', tipo: 'pago', date: '2026-12-03', amount: '15', currency: 'USD' }),
+    ];
+    const imputaciones = [imp({ id: 'i1', pagoId: 'p1', cargoId: 'c1', paymentAmount: '1520000' })];
+    const r = facturadoDelMes(DIC, cargos, pagos, imputaciones);
+    expect(r.facturado).toEqual([{ moneda: 'ARS', importe: 1520000 }]);
+    expect(r.cobradoSinFacturar).toEqual([{ moneda: 'USD', importe: 15 }]);
+  });
+
   it('factura deshecha en el mes: suma y resta su nota de crédito', () => {
     const cargos = [mov({ id: 'c1', tipo: 'cargo', date: '2026-11-30' })];
     const pagos = [mov({ id: 'p1', tipo: 'pago', date: '2026-12-02', amount: '100' })];

@@ -125,7 +125,8 @@ export function facturadoDelMes(
     }
   }
 
-  // Cobrado sin facturar: de cada cobro del mes, lo que no quedó cubierto por una factura.
+  // Cobrado sin facturar: de cada cobro del mes, lo que no quedó cubierto por una factura. Si el
+  // cobro está marcado como facturado por fuera (sin comprobante cargado), eso va a lo facturado.
   const vigentesPorPago = new Map<string, CcImputationEntity[]>();
   for (const i of imputaciones) {
     if (i.reversedAt || i.reciboDe) continue;
@@ -141,7 +142,11 @@ export function facturadoDelMes(
       })
       .reduce((t, i) => t + Number(i.paymentAmount), 0);
     const resto = Number(pago.amount) - conFactura;
-    if (resto > 0.005) sinFacturar.push({ moneda: pago.currency, importe: resto });
+    if (!(resto > 0.005)) continue;
+    (pago.facturadoAfuera ? facturado : sinFacturar).push({
+      moneda: pago.currency,
+      importe: resto,
+    });
   }
 
   return {
