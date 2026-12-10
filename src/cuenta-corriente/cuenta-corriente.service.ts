@@ -88,6 +88,7 @@ import {
 import { cuentaParaPortal } from './portal';
 import { gastoDelMes, partesDelGasto } from '../expenses/gastos';
 import { reciboConfirmado, reciboEnviado } from './unificar-recibos';
+import { facturadoDelMes } from './facturado-del-mes';
 
 // Cuenta corriente de clientes y colaboradores. A diferencia de Vialto (donde el cargo nace de
 // la factura), acá el cargo nace de las horas y los abonos del mes, y la factura o el recibo
@@ -1387,6 +1388,66 @@ export class CuentaCorrienteService {
   }
 
   /**
+   * Para el Panel: lo facturado en el mes (por fecha de emisión, menos las notas de crédito del
+   * mes) y lo cobrado en el mes sin factura. Ver `facturadoDelMes`.
+   */
+  async facturadoYCobradoDelMes(mes: unknown, email?: string) {
+    if (typeof mes !== 'string' || !MES.test(mes)) {
+      throw new BadRequestException('El mes debe tener formato yyyy-MM.');
+    }
+    const [cargos, pagos] = await Promise.all([
+      this.movimientos.findBy({ side: 'cliente', tipo: 'cargo' }),
+      this.movimientos.findBy({ side: 'cliente', tipo: 'pago' }),
+    ]);
+    await this.completarFechasDeFacturas(cargos, email);
+    const imputaciones = cargos.length
+      ? await this.imputaciones.findBy({ cargoId: In(cargos.map((c) => c.id)) })
+      : [];
+    return facturadoDelMes(rangoMes(mes), cargos, pagos, imputaciones);
+  }
+
+  /**
+   * Las facturas del Facturador guardadas en un cargo antes de que se guardara su fecha: se pide
+   * una vez y queda. Si el Facturador no responde, esa factura no suma hasta la próxima vez.
+   */
+  private async completarFechasDeFacturas(
+    cargos: CcMovementEntity[],
+    email?: string,
+  ) {
+    for (const cargo of cargos) {
+      const previos = cargo.comprobantesPrevios ?? [];
+      const sinFecha = previos.filter(
+        (p) => !p.fecha && !p.adjuntoPath && p.numero && p.ambiente !== 'HOMOLOGACION',
+      );
+      if (!sinFecha.length) continue;
+      try {
+        for (const p of sinFecha) {
+          const c = await this.comprobanteDelFacturador(p.comprobanteId, email);
+          p.fecha = c.fechaEmision?.slice(0, 10) ?? null;
+        }
+        // Solo esta columna, con lo que está ahora en la base más las fechas.
+        const actual = await this.movimientos.findOneBy({ id: cargo.id });
+        if (!actual?.comprobantesPrevios) continue;
+        const fechas = new Map(sinFecha.map((p) => [p.comprobanteId, p.fecha]));
+        await this.movimientos.update(
+          { id: cargo.id },
+          {
+            comprobantesPrevios: actual.comprobantesPrevios.map((p) =>
+              fechas.get(p.comprobanteId) && !p.fecha
+                ? { ...p, fecha: fechas.get(p.comprobanteId) }
+                : p,
+            ),
+          },
+        );
+      } catch (err) {
+        this.logger.warn(
+          `No se pudo completar la fecha de las facturas del cargo ${cargo.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+  }
+
+  /**
    * Para el aviso diario de vencimientos: los cargos de los dos lados que vencen `fecha` y siguen
    * con algo pendiente (descontados créditos e imputaciones vigentes). Antes genera los cargos del
    * mes y las cuotas, que si no solo aparecen al abrir las cuentas.
@@ -2085,6 +2146,8 @@ export class CuentaCorrienteService {
       total: Number(cargo.amount),
       moneda: cargo.currency,
       ambiente: null,
+      // Emitido afuera: no se sabe cuándo, cuenta desde el día que se carga.
+      fecha: hoyArgentina(),
       adjuntoPath: adjunto.path,
       adjuntoNombre: adjunto.nombre,
     };

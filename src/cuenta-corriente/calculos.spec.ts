@@ -292,7 +292,9 @@ describe('facturas hechas por fuera', () => {
       total: 3057600,
       moneda: 'ARS',
       ambiente: 'PRODUCCION',
+      fecha: null,
     });
+    expect(comprobantePrevioDe({ ...c, fechaEmision: '2026-12-01' }).fecha).toBe('2026-12-01');
   });
   it('una anulada guarda la nota de crédito emitida que la anuló', () => {
     const anulada = comprobanteAnuladoDe(

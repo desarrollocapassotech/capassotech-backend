@@ -75,6 +75,12 @@ export class CuentaCorrienteController {
     return this.cc.cargosDelMes(mes);
   }
 
+  /** Para el Panel: lo facturado en el mes y lo cobrado en el mes sin factura, por moneda. */
+  @Get('facturado-del-mes')
+  facturadoDelMes(@CurrentUser() u: Usuario, @Query('mes') mes?: string) {
+    return this.cc.facturadoYCobradoDelMes(mes, u.email);
+  }
+
   @Get('cuentas/:side')
   cuentas(@Param('side') side: string) {
     return this.cc.listarCuentas(side);
