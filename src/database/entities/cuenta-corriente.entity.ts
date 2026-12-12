@@ -71,10 +71,7 @@ export interface CcComprobantePrevio {
   moneda: string | null;
   /** HOMOLOGACION: de prueba, sin validez fiscal. */
   ambiente: string | null;
-  /**
-   * Fecha de emisión (yyyy-MM-dd); en un adjunto, el día que se cargó. Las guardadas antes no la
-   * tienen: la del Facturador se completa al pedir lo facturado del mes (ver `facturadoDelMes`).
-   */
+  /** Fecha de emisión (yyyy-MM-dd); en un adjunto, el día que se cargó. Las guardadas antes no la tienen. */
   fecha?: string | null;
 }
 
@@ -254,8 +251,8 @@ export class CcMovementEntity {
   comprobanteRevisadoAt: Date | null;
 
   /**
-   * Cobro de cliente que se facturó por fuera sin cargar el comprobante: en el Panel cuenta como
-   * facturado en la fecha del cobro, no como cobrado sin facturar (ver `facturadoDelMes`).
+   * Cobro de cliente que se facturó por fuera sin cargar el comprobante. Lo usaba lo facturado del
+   * mes del Panel, que ya no existe: hoy no lo lee nada.
    */
   @Column({ name: 'facturado_afuera', type: 'boolean', default: false })
   facturadoAfuera: boolean;

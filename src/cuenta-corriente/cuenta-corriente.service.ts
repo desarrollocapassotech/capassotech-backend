@@ -88,7 +88,8 @@ import {
 import { cuentaParaPortal } from './portal';
 import { gastoDelMes, partesDelGasto } from '../expenses/gastos';
 import { reciboConfirmado, reciboEnviado } from './unificar-recibos';
-import { facturadoDelMes } from './facturado-del-mes';
+import { flujoDeCaja } from './flujo-de-caja';
+import { proyeccionDeCaja } from './proyeccion-de-caja';
 
 // Cuenta corriente de clientes y colaboradores. A diferencia de Vialto (donde el cargo nace de
 // la factura), acá el cargo nace de las horas y los abonos del mes, y la factura o el recibo
@@ -1351,100 +1352,36 @@ export class CuentaCorrienteService {
     };
   }
 
-  /**
-   * Para el Panel de administración: lo cargado a mano y en cuotas a clientes suma a lo que se
-   * cobra; los adicionales de los recibos de colaboradores, a lo que se paga.
-   */
-  async cargosDelMes(mes: unknown) {
-    if (typeof mes !== 'string' || !MES.test(mes)) {
-      throw new BadRequestException('El mes debe tener formato yyyy-MM.');
+  /** Para el Flujo de caja del Panel: cobros y pagos del año, por mes. Ver `flujoDeCaja`. */
+  async flujoDeCaja(anio: unknown) {
+    const n = Number(anio);
+    if (typeof anio !== 'string' || !/^\d{4}$/.test(anio) || n < 2000) {
+      throw new BadRequestException('El año debe tener formato yyyy.');
     }
-    await this.generarCuotas({ side: 'cliente' });
-    const { desde, hasta } = rangoMes(mes);
-    const filas = await this.movimientos.findBy({
-      side: 'cliente',
-      tipo: 'cargo',
-      origen: In(['manual', 'cuota']),
-      date: Between(desde, hasta),
+    const pagos = await this.movimientos.findBy({
+      tipo: 'pago',
+      date: Between(`${anio}-01-01`, `${anio}-12-31`),
     });
-    const adicionales = await this.movimientos.findBy({
-      side: 'colaborador',
-      tipo: 'cargo',
-      origen: 'manual',
-      date: Between(desde, hasta),
-    });
-    return {
-      cargos: filas.map((m) => ({
-        clienteId: m.clientId,
-        proyectoId: m.projectId,
-        importe: Number(m.amount),
-        moneda: m.currency,
-      })),
-      adicionales: adicionales.map((m) => ({
-        importe: Number(m.amount),
-        moneda: m.currency,
-      })),
-    };
+    return flujoDeCaja(n, pagos);
   }
 
   /**
-   * Para el Panel: lo facturado en el mes (por fecha de emisión, menos las notas de crédito del
-   * mes) y lo cobrado en el mes sin factura. Ver `facturadoDelMes`.
+   * Para el Flujo de caja del Panel: cobros y pagos estimados de los meses después del actual hasta
+   * `hasta` (yyyy-MM). Antes genera los cargos del mes y las cuotas, así lo pendiente está completo.
+   * Ver `proyeccionDeCaja`.
    */
-  async facturadoYCobradoDelMes(mes: unknown, email?: string) {
-    if (typeof mes !== 'string' || !MES.test(mes)) {
+  async proyeccionDeCaja(hasta: unknown) {
+    if (typeof hasta !== 'string' || !MES.test(hasta)) {
       throw new BadRequestException('El mes debe tener formato yyyy-MM.');
     }
-    const [cargos, pagos] = await Promise.all([
-      this.movimientos.findBy({ side: 'cliente', tipo: 'cargo' }),
-      this.movimientos.findBy({ side: 'cliente', tipo: 'pago' }),
-    ]);
-    await this.completarFechasDeFacturas(cargos, email);
-    const imputaciones = cargos.length
-      ? await this.imputaciones.findBy({ cargoId: In(cargos.map((c) => c.id)) })
-      : [];
-    return facturadoDelMes(rangoMes(mes), cargos, pagos, imputaciones);
-  }
-
-  /**
-   * Las facturas del Facturador guardadas en un cargo antes de que se guardara su fecha: se pide
-   * una vez y queda. Si el Facturador no responde, esa factura no suma hasta la próxima vez.
-   */
-  private async completarFechasDeFacturas(
-    cargos: CcMovementEntity[],
-    email?: string,
-  ) {
-    for (const cargo of cargos) {
-      const previos = cargo.comprobantesPrevios ?? [];
-      const sinFecha = previos.filter(
-        (p) => !p.fecha && !p.adjuntoPath && p.numero && p.ambiente !== 'HOMOLOGACION',
-      );
-      if (!sinFecha.length) continue;
-      try {
-        for (const p of sinFecha) {
-          const c = await this.comprobanteDelFacturador(p.comprobanteId, email);
-          p.fecha = c.fechaEmision?.slice(0, 10) ?? null;
-        }
-        // Solo esta columna, con lo que está ahora en la base más las fechas.
-        const actual = await this.movimientos.findOneBy({ id: cargo.id });
-        if (!actual?.comprobantesPrevios) continue;
-        const fechas = new Map(sinFecha.map((p) => [p.comprobanteId, p.fecha]));
-        await this.movimientos.update(
-          { id: cargo.id },
-          {
-            comprobantesPrevios: actual.comprobantesPrevios.map((p) =>
-              fechas.get(p.comprobanteId) && !p.fecha
-                ? { ...p, fecha: fechas.get(p.comprobanteId) }
-                : p,
-            ),
-          },
-        );
-      } catch (err) {
-        this.logger.warn(
-          `No se pudo completar la fecha de las facturas del cargo ${cargo.id}: ${(err as Error).message}`,
-        );
-      }
+    const { mesInicio } = await this.obtenerConfig();
+    for (const side of ['cliente', 'colaborador'] as const) {
+      if (mesInicio) await this.generarCargosDelLado(side, mesInicio);
+      await this.generarCuotas({ side });
     }
+    const movimientos = await this.movimientos.findBy({ tipo: In(['cargo', 'credito']) });
+    const imputaciones = await this.imputaciones.findBy({ reversedAt: IsNull() });
+    return proyeccionDeCaja({ mesActual: hoyArgentina().slice(0, 7), hasta }, movimientos, imputaciones);
   }
 
   /**

@@ -70,15 +70,16 @@ export class CuentaCorrienteController {
     return this.cc.guardarConfig(body?.mesInicio, u.email);
   }
 
-  @Get('cargos-del-mes')
-  cargosDelMes(@Query('mes') mes?: string) {
-    return this.cc.cargosDelMes(mes);
+  /** Para el Panel: lo cobrado a clientes y lo pagado a colaboradores en el año, por mes. */
+  @Get('flujo-de-caja')
+  flujoDeCaja(@Query('anio') anio?: string) {
+    return this.cc.flujoDeCaja(anio);
   }
 
-  /** Para el Panel: lo facturado en el mes y lo cobrado en el mes sin factura, por moneda. */
-  @Get('facturado-del-mes')
-  facturadoDelMes(@CurrentUser() u: Usuario, @Query('mes') mes?: string) {
-    return this.cc.facturadoYCobradoDelMes(mes, u.email);
+  /** Para el Panel: cobros y pagos estimados de los meses que vienen, hasta `hasta` (yyyy-MM). */
+  @Get('flujo-de-caja/proyeccion')
+  proyeccionDeCaja(@Query('hasta') hasta?: string) {
+    return this.cc.proyeccionDeCaja(hasta);
   }
 
   @Get('cuentas/:side')
