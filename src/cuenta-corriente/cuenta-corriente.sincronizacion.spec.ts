@@ -8,6 +8,7 @@ import type { FacturadorClient } from '../integrations/facturador.client';
 import type { ComprobanteFacturador } from './calculos';
 import { CuentaCorrienteService } from './cuenta-corriente.service';
 import { INTERVALO_REVISION_MS } from './sincronizacion-facturador';
+import type { CobroFacturador, CobroParaFacturador } from './cobros-facturador';
 
 // La cuenta corriente contra el Facturador: facturas hechas ahí directo y anulaciones hechas ahí.
 
@@ -111,6 +112,7 @@ function armar(opciones: {
   imputaciones?: CcImputationEntity[];
   delPeriodo?: ComprobanteFacturador[];
   comprobantes?: ComprobanteFacturador[];
+  cobros?: CobroFacturador[];
 }) {
   const movimientos = repo(opciones.movimientos as unknown as Fila[]);
   const imputaciones = repo((opciones.imputaciones ?? []) as unknown as Fila[]);
@@ -123,7 +125,25 @@ function armar(opciones: {
   const comprobantesDelPeriodo = jest.fn(() =>
     siAnda(opciones.delPeriodo ?? []),
   );
+  const cobros = new Map(
+    (opciones.cobros ?? []).map((c) => [c.referenciaExterna, c]),
+  );
+  const registrarCobro = jest.fn((c: CobroParaFacturador) =>
+    siAnda({ id: 'r', referenciaExterna: c.referenciaExterna, anulado: false }),
+  );
+  const anularCobro = jest.fn((ref: string) =>
+    siAnda({ id: 'r', referenciaExterna: ref, anulado: true }),
+  );
   const facturacion = {
+    cobrosPorReferencia: jest.fn((refs: string[]) =>
+      siAnda(
+        new Map(
+          refs.flatMap((r) => (cobros.has(r) ? [[r, cobros.get(r)!]] : [])),
+        ),
+      ),
+    ),
+    registrarCobro,
+    anularCobro,
     ambienteDelFacturador: jest.fn(() => siAnda('PRODUCCION')),
     clientesEnFacturador: jest.fn(() => siAnda(['fc-acme'])),
     comprobantesDelPeriodo,
@@ -169,8 +189,15 @@ function armar(opciones: {
       m: CcMovementEntity[],
       email?: string,
     ): Promise<boolean>;
+    cobrosAlFacturador(
+      clienteId: string,
+      email?: string,
+      forzar?: boolean,
+    ): Promise<void>;
   };
   return {
+    registrarCobro,
+    anularCobro,
     movimientos,
     imputaciones,
     comprobantes,
@@ -377,5 +404,101 @@ describe('anulaciones hechas en el Facturador', () => {
       false,
     );
     expect(t.pedir).not.toHaveBeenCalled();
+  });
+});
+
+describe('cobros al Facturador', () => {
+  const nuevo = new Date('2026-12-12T15:00:00Z');
+  const pago = (extra: Partial<CcMovementEntity> = {}) =>
+    ({
+      id: 'pago1',
+      side: 'cliente',
+      clientId: 'c1',
+      tipo: 'pago',
+      origen: 'manual',
+      currency: 'ARS',
+      date: '2026-12-12',
+      paymentMethod: 'Transferencia',
+      ...extra,
+    }) as unknown as CcMovementEntity;
+  const cobrada = (extra: Partial<CcImputationEntity> = {}) =>
+    imputacion({
+      paymentAmount: '121000.00',
+      amount: '121000.00',
+      exchangeRate: null,
+      reciboDe: null,
+      createdAt: nuevo,
+      ...extra,
+    });
+
+  it('un cobro nuevo con su factura del Facturador va como recibo que la cancela', async () => {
+    const t = armar({
+      movimientos: [cargo({ concept: 'Horas de noviembre' }), pago()],
+      imputaciones: [cobrada()],
+    });
+    await t.privado.cobrosAlFacturador('c1', 'yo@capasso.tech');
+    expect(t.registrarCobro).toHaveBeenCalledWith(
+      {
+        referenciaExterna: 'cc-cobro-imp1',
+        fecha: '2026-12-12',
+        moneda: 'ARS',
+        total: '121000.00',
+        comprobantes: [{ comprobanteId: 'f-tracker', importe: '121000.00' }],
+        medioPago: 'Transferencia',
+        observaciones: 'Cobro de la cuenta corriente: Horas de noviembre',
+      },
+      'yo@capasso.tech',
+    );
+  });
+
+  it('no repite los que ya están, ni manda los anteriores al arranque ni los de facturas sin emitir', async () => {
+    const t = armar({
+      movimientos: [cargo({ concept: 'x' }), pago()],
+      imputaciones: [
+        cobrada(),
+        cobrada({
+          id: 'imp-vieja',
+          createdAt: new Date('2026-12-01T12:00:00Z'),
+        }),
+        cobrada({ id: 'imp-pendiente', comprobanteEstado: 'PENDIENTE' }),
+      ],
+      cobros: [{ id: 'r', referenciaExterna: 'cc-cobro-imp1', anulado: false }],
+    });
+    await t.privado.cobrosAlFacturador('c1');
+    expect(t.registrarCobro).not.toHaveBeenCalled();
+  });
+
+  it('un cobro deshecho se anula en el Facturador una sola vez', async () => {
+    const t = armar({
+      movimientos: [cargo({ concept: 'x' }), pago()],
+      imputaciones: [
+        cobrada({ reversedAt: new Date(), reversalReason: 'Era de otro mes' }),
+        cobrada({ id: 'imp2', reversedAt: new Date() }),
+      ],
+      cobros: [
+        { id: 'r1', referenciaExterna: 'cc-cobro-imp1', anulado: false },
+        { id: 'r2', referenciaExterna: 'cc-cobro-imp2', anulado: true },
+      ],
+    });
+    await t.privado.cobrosAlFacturador('c1');
+    expect(t.anularCobro).toHaveBeenCalledTimes(1);
+    expect(t.anularCobro).toHaveBeenCalledWith(
+      'cc-cobro-imp1',
+      'Era de otro mes',
+      undefined,
+    );
+  });
+
+  it('al abrir la cuenta se revisa cada tanto; forzado, siempre; y si el Facturador no responde no corta nada', async () => {
+    const t = armar({
+      movimientos: [cargo({ concept: 'x' }), pago()],
+      imputaciones: [cobrada()],
+    });
+    t.caer();
+    await expect(t.privado.cobrosAlFacturador('c1')).resolves.toBeUndefined();
+    await t.privado.cobrosAlFacturador('c1');
+    expect(t.registrarCobro).not.toHaveBeenCalled();
+    await t.privado.cobrosAlFacturador('c1', undefined, true);
+    expect(t.registrarCobro).not.toHaveBeenCalled();
   });
 });

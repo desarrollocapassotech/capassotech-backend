@@ -22,6 +22,10 @@ import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
 import { BillableHoursService } from '../integrations/billable-hours.service';
 import { FacturadorClient } from '../integrations/facturador.client';
 import type { ComprobanteFacturador } from '../cuenta-corriente/calculos';
+import type {
+  CobroFacturador,
+  CobroParaFacturador,
+} from '../cuenta-corriente/cobros-facturador';
 import {
   armarResumen,
   conceptosValidos,
@@ -310,6 +314,43 @@ export class FacturacionService {
       if (!r.items.length || todos.length >= r.total) break;
     }
     return todos;
+  }
+
+  /** Cobros ya registrados en el Facturador, por su referencia (anulados incluidos). */
+  async cobrosPorReferencia(refs: string[], email?: string) {
+    const cobros = new Map<string, CobroFacturador>();
+    for (const lote of lotes(refs)) {
+      const r = await this.facturador.pedir<CobroFacturador[]>(
+        'GET',
+        '/recibos/cobros',
+        { query: { referencia: lote }, email },
+      );
+      for (const c of r) cobros.set(c.referenciaExterna, c);
+    }
+    return cobros;
+  }
+
+  /** Registra un cobro de la cuenta corriente: el Facturador no lo repite si ya tiene esa referencia. */
+  registrarCobro(cobro: CobroParaFacturador, email?: string) {
+    return this.facturador.pedir<CobroFacturador>('POST', '/recibos/cobros', {
+      body: cobro,
+      email,
+      idempotencyKey: cobro.referenciaExterna,
+    });
+  }
+
+  anularCobro(referenciaExterna: string, motivo: string, email?: string) {
+    return this.facturador.pedir<CobroFacturador>(
+      'POST',
+      '/recibos/cobros/anular',
+      {
+        body: {
+          referenciaExterna,
+          motivo: motivo.trim().slice(0, 300) || 'Se deshizo el cobro.',
+        },
+        email,
+      },
+    );
   }
 
   async itemsPorReferencia(refs: string[], email?: string) {
