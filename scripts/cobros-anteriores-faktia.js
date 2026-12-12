@@ -117,7 +117,7 @@ const leerTracker = (url) =>
       `SELECT id, name, razon_social FROM tracker.clients`,
     );
     const movimientos =
-      await q(`SELECT id, client_id, tipo, origen, concept, currency, date::text AS date,
+      await q(`SELECT id, client_id, tipo, origen, concept, amount, currency, date::text AS date,
               payment_method, comprobantes_previos
          FROM tracker.cc_movements WHERE side = 'cliente'`);
     const imputaciones =
@@ -142,6 +142,7 @@ function cobrosAnteriores(tracker, logica) {
     facturasDelCobro,
     cobroParaFacturador,
     canceladoAntes,
+    tipoDeCambio,
   } = logica;
   const nombre = new Map(
     tracker.clientes.map((c) => [
@@ -158,6 +159,7 @@ function cobrosAnteriores(tracker, logica) {
         tipo: m.tipo,
         origen: m.origen,
         concept: m.concept,
+        amount: m.amount,
         currency: m.currency,
         date: m.date,
         paymentMethod: m.payment_method,
@@ -216,6 +218,12 @@ function cobrosAnteriores(tracker, logica) {
             imps,
             (id) => movs.get(id)?.currency,
             facturas[0].moneda,
+            tipoDeCambio(
+              { exchangeRate: null },
+              { currency: cargo.currency },
+              cargo,
+              facturas,
+            ),
           )
         : 0,
     );
