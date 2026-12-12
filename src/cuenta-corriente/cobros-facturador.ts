@@ -75,6 +75,38 @@ export function facturasDelCobro(
 }
 
 /**
+ * El tipo de cambio entre el pago y las facturas. El de la imputación, si lo tiene. Si no (cargo y
+ * pago en la misma moneda, facturado antes en otra, como un cargo en dólares facturado en pesos),
+ * el de las facturas del cargo: lo que suman sobre el importe del cargo.
+ */
+export function tipoDeCambio(
+  i: Pick<CcImputationEntity, 'exchangeRate'>,
+  pago: Pick<CcMovementEntity, 'currency'>,
+  cargo: Pick<CcMovementEntity, 'currency' | 'amount'>,
+  facturas: FacturaDelCobro[],
+): number {
+  const tc = Number(i.exchangeRate);
+  if (tc > 0) return tc;
+  const monedaDeuda = facturas[0]?.moneda;
+  const delCargo = Number(cargo.amount);
+  if (
+    !monedaDeuda ||
+    cargo.currency !== pago.currency ||
+    cargo.currency === monedaDeuda ||
+    !(delCargo > 0) ||
+    facturas.some((f) => f.moneda === monedaDeuda && f.total == null)
+  ) {
+    return NaN;
+  }
+  const facturado = facturas
+    .filter((f) => f.moneda === monedaDeuda)
+    .reduce((t, f) => t + (f.total ?? 0), 0);
+  if (!(facturado > 0)) return NaN;
+  // Como todos los tipos de cambio de la cuenta: pesos por dólar.
+  return monedaDeuda === 'ARS' ? facturado / delCargo : delCargo / facturado;
+}
+
+/**
  * El cobro tal como va al Facturador: lo que entró (en la moneda del pago) y lo que cancela de cada
  * factura, en la moneda de ellas. Se reparte en orden, sin pasarse del total de cada una; lo que
  * sobra queda a favor del cliente en el Facturador. null si no hay nada que mandar.
@@ -85,7 +117,7 @@ export function cobroParaFacturador(
     CcMovementEntity,
     'tipo' | 'origen' | 'currency' | 'date' | 'paymentMethod'
   >,
-  cargo: Pick<CcMovementEntity, 'concept'>,
+  cargo: Pick<CcMovementEntity, 'concept' | 'currency' | 'amount'>,
   facturas: FacturaDelCobro[],
   /** Lo que cobros anteriores del mismo cargo ya cancelaron de estas facturas (en su moneda). */
   yaCancelado = 0,
@@ -94,7 +126,7 @@ export function cobroParaFacturador(
   const pagado = redondear(Number(i.paymentAmount));
   if (!facturas.length || !(pagado > 0)) return null;
   const monedaDeuda = facturas[0].moneda;
-  const tc = Number(i.exchangeRate);
+  const tc = tipoDeCambio(i, pago, cargo, facturas);
   if (pago.currency !== monedaDeuda && !(tc > 0)) return null;
   const cancela = convertir(pagado, pago.currency, monedaDeuda, tc);
 
@@ -130,7 +162,7 @@ export function cobroParaFacturador(
           imputacion: {
             moneda: monedaDeuda,
             importe: cancela.toFixed(2),
-            tipoCambio: String(tc),
+            tipoCambio: String(Number(tc.toFixed(6))),
           },
         }
       : {}),
@@ -163,13 +195,16 @@ export function canceladoAntes(
   >[],
   monedaDe: (pagoId: string) => 'ARS' | 'USD' | undefined,
   monedaDeuda: 'ARS' | 'USD',
+  /** El de las facturas del cargo, para las imputaciones que no tienen uno propio. */
+  tcDeFacturas = NaN,
 ): number {
   let total = 0;
   for (const o of imputaciones) {
     if (o.id === i.id || o.cargoId !== i.cargoId || o.reversedAt) continue;
     if (o.documento || o.createdAt >= i.createdAt) continue;
     const moneda = monedaDe(o.pagoId);
-    const tc = Number(o.exchangeRate);
+    const tc =
+      Number(o.exchangeRate) > 0 ? Number(o.exchangeRate) : tcDeFacturas;
     if (!moneda || (moneda !== monedaDeuda && !(tc > 0))) continue;
     total += convertir(Number(o.paymentAmount), moneda, monedaDeuda, tc);
   }

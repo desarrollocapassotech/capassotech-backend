@@ -7,6 +7,7 @@ import {
   cobroParaFacturador,
   cobrosAConciliar,
   facturasDelCobro,
+  tipoDeCambio,
   type FacturaDelCobro,
 } from './cobros-facturador';
 
@@ -168,9 +169,86 @@ describe('cobroParaFacturador', () => {
       ]),
     ).toBeNull();
   });
+
+  it('un cargo en dólares facturado en pesos y cobrado en dólares usa el cambio de la factura', () => {
+    const enDolares = {
+      concept: 'Horas de noviembre',
+      currency: 'USD',
+      amount: '1890.00',
+    } as CcMovementEntity;
+    const usd = pago({ currency: 'USD', paymentMethod: 'Wise' });
+    expect(
+      cobroParaFacturador(imp({ paymentAmount: '1890.00' }), usd, enDolares, [
+        ars('f1', 2268000),
+      ]),
+    ).toEqual({
+      referenciaExterna: 'cc-cobro-i1',
+      fecha: '2026-12-12',
+      moneda: 'USD',
+      total: '1890.00',
+      comprobantes: [{ comprobanteId: 'f1', importe: '2268000.00' }],
+      imputacion: { moneda: 'ARS', importe: '2268000.00', tipoCambio: '1200' },
+      medioPago: 'Wise',
+      observaciones: 'Cobro de la cuenta corriente: Horas de noviembre',
+    });
+    // Un pago parcial cancela la parte que le toca.
+    expect(
+      cobroParaFacturador(imp({ paymentAmount: '945.00' }), usd, enDolares, [
+        ars('f1', 2268000),
+      ])?.comprobantes,
+    ).toEqual([{ comprobanteId: 'f1', importe: '1134000.00' }]);
+    // Sin el total de la factura no hay de dónde sacar el cambio.
+    expect(
+      cobroParaFacturador(imp({ paymentAmount: '1890.00' }), usd, enDolares, [
+        ars('f1', null),
+      ]),
+    ).toBeNull();
+  });
+});
+
+describe('tipoDeCambio', () => {
+  const sinTc = { exchangeRate: null } as CcImputationEntity;
+  it('el de la imputación si lo tiene; si no, el de las facturas en pesos por dólar', () => {
+    const usd = { currency: 'USD', amount: '100.00' } as CcMovementEntity;
+    expect(
+      tipoDeCambio({ exchangeRate: '1150.0000' }, usd, usd, [
+        ars('f1', 120000),
+      ]),
+    ).toBe(1150);
+    expect(tipoDeCambio(sinTc, usd, usd, [ars('f1', 120000)])).toBe(1200);
+    const enPesos = {
+      currency: 'ARS',
+      amount: '120000.00',
+    } as CcMovementEntity;
+    expect(
+      tipoDeCambio(sinTc, enPesos, enPesos, [
+        { comprobanteId: 'f1', moneda: 'USD', total: 100 },
+      ]),
+    ).toBe(1200);
+    // Pago en otra moneda que el cargo, o factura en la misma: no se deduce.
+    expect(
+      tipoDeCambio(sinTc, { currency: 'ARS' }, usd, [ars('f1', 120000)]),
+    ).toBeNaN();
+    expect(
+      tipoDeCambio(sinTc, enPesos, enPesos, [ars('f1', 120000)]),
+    ).toBeNaN();
+  });
 });
 
 describe('canceladoAntes', () => {
+  it('usa el cambio de las facturas para las imputaciones que no tienen uno propio', () => {
+    const esta = imp({ id: 'i2', createdAt: new Date('2026-12-12T15:00:00Z') });
+    const antes = imp({
+      id: 'i1',
+      paymentAmount: '945.00',
+      createdAt: new Date('2026-12-01T15:00:00Z'),
+    });
+    expect(canceladoAntes(esta, [antes, esta], () => 'USD', 'ARS', 1200)).toBe(
+      1134000,
+    );
+    expect(canceladoAntes(esta, [antes, esta], () => 'USD', 'ARS')).toBe(0);
+  });
+
   it('suma las imputaciones vigentes anteriores del mismo cargo, en la moneda de las facturas', () => {
     const esta = imp({ id: 'i3', createdAt: new Date('2026-12-12T15:00:00Z') });
     const otras = [

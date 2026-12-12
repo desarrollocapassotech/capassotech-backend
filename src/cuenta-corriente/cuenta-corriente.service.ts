@@ -105,6 +105,7 @@ import {
   cobrosAConciliar,
   facturasDelCobro,
   referenciaCobro,
+  tipoDeCambio,
 } from './cobros-facturador';
 
 // Cuenta corriente de clientes y colaboradores. A diferencia de Vialto (donde el cargo nace de
@@ -2718,6 +2719,12 @@ export class CuentaCorrienteService {
                   imputaciones,
                   (id) => pagos.get(id)?.currency,
                   facturas[0].moneda,
+                  tipoDeCambio(
+                    { exchangeRate: null },
+                    { currency: cargo.currency },
+                    cargo,
+                    facturas,
+                  ),
                 )
               : 0,
           );
