@@ -90,6 +90,14 @@ import { gastoDelMes, partesDelGasto } from '../expenses/gastos';
 import { reciboConfirmado, reciboEnviado } from './unificar-recibos';
 import { flujoDeCaja } from './flujo-de-caja';
 import { proyeccionDeCaja } from './proyeccion-de-caja';
+import {
+  cargoParaRevisar,
+  cargosParaRefrescar,
+  facturasHechasPorFuera,
+  idsConocidos,
+  imputacionesParaRefrescar,
+  toca,
+} from './sincronizacion-facturador';
 
 // Cuenta corriente de clientes y colaboradores. A diferencia de Vialto (donde el cargo nace de
 // la factura), acá el cargo nace de las horas y los abonos del mes, y la factura o el recibo
@@ -529,11 +537,16 @@ export class CuentaCorrienteService {
       : [];
     await this.generarCuotas({ side, ...this.dondeCuenta(side, id) });
 
-    const movimientos = await this.movimientos.find({
+    let movimientos = await this.movimientos.find({
       where: this.dondeCuenta(side, id),
     });
     if (administracion) {
       await this.revisarComprobantes(movimientos, administracion.email);
+      if (await this.refrescarAnulaciones(movimientos, administracion.email)) {
+        movimientos = await this.movimientos.find({
+          where: this.dondeCuenta(side, id),
+        });
+      }
     }
     const ids = movimientos.map((m) => m.id);
     const imputaciones = ids.length
@@ -1788,30 +1801,81 @@ export class CuentaCorrienteService {
 
   /**
    * Las facturas emitidas por fuera de esta pantalla quedan en el cargo del mes que cubren, para
-   * mostrarlas y no emitir otra. Se buscan una sola vez por cargo, con el Facturador de este
-   * ambiente. Si no responde, se corta acá y se reintenta la próxima vez que se abra la cuenta.
+   * mostrarlas y no emitir otra: las de las líneas del cargo (ítems de Facturación) y las que se
+   * hicieron directo en el Facturador a nombre del cliente con un período de servicio que abarca el
+   * mes. Se buscan la primera vez y, mientras el cargo no tenga factura, cada tanto al abrir la
+   * cuenta; con `forzar`, siempre (antes de emitir). Devuelve false si el Facturador no respondió:
+   * se corta acá y se reintenta la próxima vez.
    */
   private async revisarComprobantes(
     movimientos: CcMovementEntity[],
     email?: string,
-  ) {
-    const sinRevisar = movimientos.filter(
-      (m) =>
-        m.side === 'cliente' && m.origen === 'mes' && !m.comprobanteRevisadoAt,
+    forzar = false,
+  ): Promise<boolean> {
+    const ahora = Date.now();
+    const candidatos = movimientos.filter((m) =>
+      cargoParaRevisar(m, ahora, forzar),
     );
-    for (const cargo of sinRevisar) {
-      try {
+    if (!candidatos.length) return true;
+    try {
+      const ambiente = await this.facturacion.ambienteDelFacturador(email);
+      const porCliente = new Map<
+        string,
+        { conocidos: Set<string>; enFacturador: string[] }
+      >();
+      for (const cargo of candidatos) {
+        const clienteId = cargo.clientId!;
+        let ctx = porCliente.get(clienteId);
+        if (!ctx) {
+          ctx = {
+            conocidos: await this.comprobantesConocidos(clienteId),
+            enFacturador: await this.facturacion.clientesEnFacturador(
+              clienteId,
+              email,
+            ),
+          };
+          porCliente.set(clienteId, ctx);
+        }
+        const nuevas: ComprobanteFacturador[] = [];
         const refs = (cargo.detail?.lineas ?? []).flatMap((l) =>
           l.referencia ? [l.referencia] : [],
         );
         const items = refs.length
           ? await this.facturacion.itemsPorReferencia(refs, email)
           : new Map<string, { estado: string; comprobanteId: string | null }>();
-        const previos: CcComprobantePrevio[] = [];
         for (const id of facturasDeItems([...items.values()])) {
+          if (ctx.conocidos.has(id)) continue;
           const c = await this.comprobanteDelFacturador(id, email);
-          if (facturaVigente(c)) previos.push(comprobantePrevioDe(c));
+          if (facturaVigente(c)) nuevas.push(c);
         }
+        if (cargo.month) {
+          for (const clienteFacturador of ctx.enFacturador) {
+            const delPeriodo = await this.facturacion.comprobantesDelPeriodo(
+              clienteFacturador,
+              cargo.month,
+              email,
+            );
+            const conocidos = new Set([
+              ...ctx.conocidos,
+              ...nuevas.map((c) => c.id),
+            ]);
+            nuevas.push(
+              ...facturasHechasPorFuera(delPeriodo, conocidos, ambiente),
+            );
+          }
+        }
+        for (const c of nuevas) ctx.conocidos.add(c.id);
+        // Lo que ya tenía el cargo queda (adjuntos, facturas emitidas antes de cobrar): se suman las nuevas.
+        const actual = await this.movimientos.findOneBy({ id: cargo.id });
+        const tenia =
+          (actual ? actual.comprobantesPrevios : cargo.comprobantesPrevios) ??
+          [];
+        const previos = [
+          ...tenia,
+          ...nuevas
+            .filter((c) => !tenia.some((p) => p.comprobanteId === c.id))
+            .map(comprobantePrevioDe),
+        ];
         cargo.comprobantesPrevios = previos.length ? previos : null;
         cargo.comprobanteRevisadoAt = new Date();
         // Solo estas columnas: el resto del cargo pudo haberse regenerado recién.
@@ -1822,13 +1886,78 @@ export class CuentaCorrienteService {
             comprobanteRevisadoAt: cargo.comprobanteRevisadoAt,
           },
         );
-      } catch (err) {
-        this.logger.warn(
-          `No se pudieron buscar las facturas del cargo ${cargo.id}: ${(err as Error).message}`,
-        );
-        return;
       }
+      return true;
+    } catch (err) {
+      this.logger.warn(
+        `No se pudieron buscar las facturas del Facturador: ${(err as Error).message}`,
+      );
+      return false;
     }
+  }
+
+  /** Ids del Facturador que la cuenta del cliente ya tiene en cuenta (ver `idsConocidos`). */
+  private async comprobantesConocidos(clienteId: string) {
+    const delCliente = await this.movimientos.findBy({
+      side: 'cliente',
+      clientId: clienteId,
+    });
+    const ids = delCliente.map((m) => m.id);
+    const imputaciones = ids.length
+      ? await this.imputaciones.find({
+          where: [{ cargoId: In(ids) }, { pagoId: In(ids) }],
+        })
+      : [];
+    return idsConocidos(delCliente, imputaciones);
+  }
+
+  /** Última vez que se trajo del Facturador el estado de una imputación o de un cargo (en memoria). */
+  private readonly refrescadoEn = new Map<string, number>();
+
+  /**
+   * Lo anulado directo en el Facturador vuelve a la cuenta: las facturas de los cobros y las que
+   * cubren un cargo se consultan cada tanto al abrir la cuenta, igual que al cerrar su detalle.
+   * Devuelve si se consultó algo (para volver a leer los cargos). Si el Facturador no responde,
+   * se corta y se reintenta la próxima vez.
+   */
+  private async refrescarAnulaciones(
+    movimientos: CcMovementEntity[],
+    email?: string,
+  ): Promise<boolean> {
+    const ahora = Date.now();
+    const cargos = movimientos.filter(
+      (m) => m.side === 'cliente' && m.tipo === 'cargo',
+    );
+    if (!cargos.length) return false;
+    const imputaciones = await this.imputaciones.find({
+      where: { cargoId: In(cargos.map((c) => c.id)), reversedAt: IsNull() },
+    });
+    const pendientes = [
+      ...imputacionesParaRefrescar(imputaciones).map((i) => ({
+        clave: i.id,
+        sincronizar: () => this.sincronizar(i.id, email),
+      })),
+      ...cargosParaRefrescar(cargos).map((c) => ({
+        clave: c.id,
+        sincronizar: () => this.sincronizarComprobantesPrevios(c.id, email),
+      })),
+    ].filter((p) => toca(this.refrescadoEn.get(p.clave), ahora));
+    if (!pendientes.length) return false;
+    try {
+      for (let i = 0; i < pendientes.length; i += 4) {
+        await Promise.all(
+          pendientes.slice(i, i + 4).map(async (p) => {
+            await p.sincronizar();
+            this.refrescadoEn.set(p.clave, ahora);
+          }),
+        );
+      }
+    } catch (err) {
+      this.logger.warn(
+        `No se pudo traer el estado de las facturas del Facturador: ${(err as Error).message}`,
+      );
+    }
+    return true;
   }
 
   /**
@@ -1907,7 +2036,9 @@ export class CuentaCorrienteService {
       }
     }
     const cargo = await this.movimientos.findOneByOrFail({ id: cargoId });
-    if (cargo.origen === 'mes') await this.revisarComprobantes([cargo], email);
+    const revisado =
+      cargo.origen !== 'mes' ||
+      (await this.revisarComprobantes([cargo], email, true));
 
     const entidad = await this.clientes.findOneByOrFail({
       id: cargo.clientId!,
@@ -1921,7 +2052,7 @@ export class CuentaCorrienteService {
       );
     }
     // Sin saber si ya se facturó no se emite: podría salir una factura repetida.
-    if (cargo.origen === 'mes' && !cargo.comprobanteRevisadoAt) {
+    if (!revisado || (cargo.origen === 'mes' && !cargo.comprobanteRevisadoAt)) {
       throw new ServiceUnavailableException(
         'No se pudo consultar el Facturador para ver si este mes ya tiene factura. Probá de nuevo en un momento.',
       );
@@ -2250,6 +2381,8 @@ export class CuentaCorrienteService {
       ? fechaValida(dto.fechaEmision, 'La fecha de emisión')
       : hoyArgentina();
 
+    // Si antes de emitir no se pudo ver en el Facturador si el mes ya tiene factura, no se factura.
+    let revisionFallida = false;
     const cargoInicial = await this.movimientos.findOneBy({ id: cargoId });
     if (!cargoInicial) throw new NotFoundException('Cargo no encontrado.');
     if (dto.adjunto && cargoInicial.side !== 'cliente') {
@@ -2272,7 +2405,11 @@ export class CuentaCorrienteService {
           mesInicio,
         );
       }
-      await this.revisarComprobantes([cargoInicial], email);
+      revisionFallida = !(await this.revisarComprobantes(
+        [cargoInicial],
+        email,
+        true,
+      ));
     }
     // Recibo editado en la vista previa: tiene que sumar justo lo que se va a imputar.
     const reciboEditado =
@@ -2346,6 +2483,7 @@ export class CuentaCorrienteService {
               email,
               undefined,
               destinatario?.cuentaId,
+              revisionFallida,
             );
         const requiereTc =
           pago.currency !== cargo.currency ||
@@ -2412,6 +2550,8 @@ export class CuentaCorrienteService {
     elegido?: 'factura' | 'recibo',
     /** Otra cuenta del cliente a la que se emite; sin valor, la principal. */
     cuentaId?: string | null,
+    /** No se pudo consultar recién al Facturador si el mes ya tiene factura. */
+    revisionFallida = false,
   ) {
     if (!emitir) return null;
     if (cargo.side === 'colaborador') return 'recibo' as const;
@@ -2426,7 +2566,7 @@ export class CuentaCorrienteService {
     if (
       documento === 'factura' &&
       cargo.origen === 'mes' &&
-      !cargo.comprobanteRevisadoAt
+      (revisionFallida || !cargo.comprobanteRevisadoAt)
     ) {
       throw new ServiceUnavailableException(
         'No se pudo consultar el Facturador para ver si este mes ya tiene factura. Probá de nuevo en un momento.',
@@ -2677,9 +2817,10 @@ export class CuentaCorrienteService {
       this.movimientos.findOneByOrFail({ id: i.pagoId }),
     ]);
     // Igual que al imputar: antes de emitir, ver si el mes ya se facturó por fuera.
-    if (cargoInicial.origen === 'mes' && cargoInicial.side === 'cliente') {
-      await this.revisarComprobantes([cargoInicial], email);
-    }
+    const revisionFallida =
+      cargoInicial.origen === 'mes' &&
+      cargoInicial.side === 'cliente' &&
+      !(await this.revisarComprobantes([cargoInicial], email, true));
     const cargo = await this.movimientos.findOneByOrFail({ id: i.cargoId });
     if (cargo.comprobantesPrevios?.length) {
       throw new ConflictException(
@@ -2727,6 +2868,7 @@ export class CuentaCorrienteService {
       email,
       elegido,
       destinatario?.cuentaId,
+      revisionFallida,
     );
     if (!documento) {
       throw new BadRequestException(
