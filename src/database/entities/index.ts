@@ -1,5 +1,4 @@
 import { AppUserEntity } from './app-user.entity';
-import { BalanceSummarySendEntity } from './balance-summary-send.entity';
 import { BirthdayReminderEntity } from './birthday-reminder.entity';
 import { ClientFunctionalAnalystEntity } from './client-functional-analyst.entity';
 import { ClientHoursAlertEntity } from './client-hours-alert.entity';
@@ -32,7 +31,6 @@ import { TicketMessageEntity } from './ticket-message.entity';
 import { TicketStateEntity } from './ticket-state.entity';
 
 export * from './app-user.entity';
-export * from './balance-summary-send.entity';
 export * from './birthday-reminder.entity';
 export * from './client-functional-analyst.entity';
 export * from './client-hours-alert.entity';
@@ -60,7 +58,6 @@ export * from './ticket-state.entity';
 
 export const entities = [
   AppUserEntity,
-  BalanceSummarySendEntity,
   BirthdayReminderEntity,
   CollaboratorEntity,
   CollaboratorProjectRateEntity,
