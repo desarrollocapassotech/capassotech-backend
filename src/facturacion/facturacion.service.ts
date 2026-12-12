@@ -21,6 +21,7 @@ import { BillingCurrency } from '../database/entities/enums';
 import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
 import { BillableHoursService } from '../integrations/billable-hours.service';
 import { FacturadorClient } from '../integrations/facturador.client';
+import type { ComprobanteFacturador } from '../cuenta-corriente/calculos';
 import {
   armarResumen,
   conceptosValidos,
@@ -249,6 +250,66 @@ export class FacturacionService {
         `${c.razonSocial} no está dado de alta en el Facturador: dalo de alta desde "Datos para facturar" antes de emitir.`,
       );
     }
+  }
+
+  /**
+   * Clientes del Facturador de un cliente del tracker, de todas sus cuentas: los asociados y los que
+   * tienen su CUIT. Las facturas hechas ahí directo quedan a nombre de cualquiera de ellos.
+   */
+  async clientesEnFacturador(
+    clienteTrackerId: string,
+    email?: string,
+  ): Promise<string[]> {
+    const entidad = await this.clients.findOneBy({ id: clienteTrackerId });
+    if (!entidad) return [];
+    const estados = await this.estadoClientes(
+      cuentasDelCliente(entidad),
+      email,
+    );
+    return [
+      ...new Set(
+        [...estados.values()].flatMap((e) =>
+          e.facturador && (e.alta === 'vinculado' || e.alta === 'existente')
+            ? [e.facturador.id]
+            : [],
+        ),
+      ),
+    ];
+  }
+
+  /** Ambiente en el que emite el Facturador (PRODUCCION u HOMOLOGACION). */
+  async ambienteDelFacturador(email?: string): Promise<string | null> {
+    const config = await this.facturador.pedir<{
+      emisor?: { ambiente?: string };
+    }>('GET', '/configuracion', { email });
+    return config.emisor?.ambiente ?? null;
+  }
+
+  /** Comprobantes emitidos de un cliente del Facturador cuyo período de servicio abarca el mes. */
+  async comprobantesDelPeriodo(
+    clienteFacturadorId: string,
+    mes: string,
+    email?: string,
+  ): Promise<ComprobanteFacturador[]> {
+    const todos: ComprobanteFacturador[] = [];
+    for (let pagina = 1; pagina <= 50; pagina++) {
+      const r = await this.facturador.pedir<{
+        total: number;
+        items: ComprobanteFacturador[];
+      }>('GET', '/comprobantes', {
+        query: {
+          clienteId: clienteFacturadorId,
+          periodo: mes,
+          estado: 'EMITIDO',
+          pagina,
+          porPagina: 100,
+        },
+        email,
+      });
+      todos.push(...r.items);
+      if (!r.items.length || todos.length >= r.total) break;
+    }
+    return todos;
   }
 
   async itemsPorReferencia(refs: string[], email?: string) {

@@ -35,6 +35,8 @@ function facturadorFalso(
   }> = [];
   const items = new Map<string, Record<string, unknown>>();
   const comprobantes = new Map<string, Record<string, any>>();
+  /** Lo que devuelve GET /comprobantes (filtra por cliente y período, pagina). */
+  const listado: Array<{ id: string; clienteId: string; periodo: string }> = [];
   // Como el Facturador real: un POST repetido con la misma Idempotency-Key devuelve lo mismo.
   const respuestas = new Map<string, unknown>();
   /** Si se define, la emisión falla así (por ejemplo, un corte después de autorizar). */
@@ -105,6 +107,20 @@ function facturadorFalso(
       vinculados.set(body.referenciaExterna, ruta.split('/')[2]);
       return {};
     }
+    if (metodo === 'GET' && ruta === '/comprobantes') {
+      const q = opciones.query ?? {};
+      const filtrados = listado.filter(
+        (c) => c.clienteId === q.clienteId && c.periodo === q.periodo,
+      );
+      const porPagina = Number(q.porPagina);
+      const desde = (Number(q.pagina) - 1) * porPagina;
+      return {
+        total: filtrados.length,
+        pagina: Number(q.pagina),
+        porPagina,
+        items: filtrados.slice(desde, desde + porPagina),
+      };
+    }
     if (metodo === 'GET' && ruta === '/items') {
       return refs.filter((r) => items.has(r)).map((r) => items.get(r));
     }
@@ -156,6 +172,7 @@ function facturadorFalso(
     llamadas,
     clientes,
     comprobantes,
+    listado,
     cortarAlEmitir(e: Error | null) {
       fallaAlEmitir = e;
     },
@@ -465,6 +482,62 @@ describe('FacturacionService', () => {
     await expect(s.crearBorrador({ lineas }, EMAIL)).rejects.toThrow(
       /Elegí el cliente/,
     );
+  });
+
+  describe('facturas hechas directo en el Facturador', () => {
+    it('clientesEnFacturador: los asociados y los que tienen el CUIT; ninguno si no está dado de alta', async () => {
+      const f = facturadorFalso({ vinculados: { c1: 'fc-acme' } });
+      f.clientes.push({
+        id: 'fc-beta',
+        razonSocial: 'Beta',
+        numeroDocumento: '20384421998',
+      });
+      const s = servicio(f);
+      await expect(s.clientesEnFacturador('c1', EMAIL)).resolves.toEqual([
+        'fc-acme',
+      ]);
+      await expect(s.clientesEnFacturador('c2', EMAIL)).resolves.toEqual([
+        'fc-beta',
+      ]);
+      await expect(s.clientesEnFacturador('c3', EMAIL)).resolves.toEqual([]);
+      await expect(s.clientesEnFacturador('nadie', EMAIL)).resolves.toEqual([]);
+    });
+
+    it('comprobantesDelPeriodo: pide solo los emitidos del cliente y el mes, y recorre todas las páginas', async () => {
+      const f = facturadorFalso();
+      for (let i = 0; i < 230; i++) {
+        f.listado.push({
+          id: `f${i}`,
+          clienteId: 'fc-acme',
+          periodo: '2026-11',
+        });
+      }
+      f.listado.push({
+        id: 'otro-mes',
+        clienteId: 'fc-acme',
+        periodo: '2026-10',
+      });
+      f.listado.push({
+        id: 'otro-cliente',
+        clienteId: 'fc-x',
+        periodo: '2026-11',
+      });
+      const r = await servicio(f).comprobantesDelPeriodo(
+        'fc-acme',
+        '2026-11',
+        EMAIL,
+      );
+      expect(r).toHaveLength(230);
+      const pedidos = f.llamadas.filter((l) => l.ruta === '/comprobantes');
+      expect(pedidos).toHaveLength(3);
+      expect(pedidos[0].opciones.query).toMatchObject({
+        clienteId: 'fc-acme',
+        periodo: '2026-11',
+        estado: 'EMITIDO',
+        porPagina: 100,
+      });
+      expect(pedidos.every((l) => l.metodo === 'GET')).toBe(true);
+    });
   });
 
   describe('otras cuentas para facturar del cliente', () => {
