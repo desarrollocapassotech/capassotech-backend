@@ -98,6 +98,14 @@ import {
   imputacionesParaRefrescar,
   toca,
 } from './sincronizacion-facturador';
+import {
+  canceladoAntes,
+  COBROS_AL_FACTURADOR_DESDE,
+  cobroParaFacturador,
+  cobrosAConciliar,
+  facturasDelCobro,
+  referenciaCobro,
+} from './cobros-facturador';
 
 // Cuenta corriente de clientes y colaboradores. A diferencia de Vialto (donde el cargo nace de
 // la factura), acá el cargo nace de las horas y los abonos del mes, y la factura o el recibo
@@ -546,6 +554,9 @@ export class CuentaCorrienteService {
         movimientos = await this.movimientos.find({
           where: this.dondeCuenta(side, id),
         });
+      }
+      if (side === 'cliente') {
+        await this.cobrosAlFacturador(id, administracion.email);
       }
     }
     const ids = movimientos.map((m) => m.id);
@@ -2619,6 +2630,7 @@ export class CuentaCorrienteService {
       i.comprobanteEstado !== 'PENDIENTE' &&
       i.comprobanteEstado !== 'ERROR'
     ) {
+      await this.cobrosDelCargo(i.cargoId, email);
       return this.presentarImputacion(i);
     }
     const [cargo, pago] = await Promise.all([
@@ -2636,7 +2648,106 @@ export class CuentaCorrienteService {
       this.anotarError(i, err);
     }
     await this.imputaciones.save(i);
+    await this.cobrosDelCargo(i.cargoId, email);
     return this.presentarImputacion(i);
+  }
+
+  /** Después de imputar o deshacer: el cobro del cliente va (o se anula) en el Facturador. */
+  private async cobrosDelCargo(cargoId: string, email?: string) {
+    const cargo = await this.movimientos.findOneBy({ id: cargoId });
+    if (cargo?.side === 'cliente' && cargo.clientId) {
+      await this.cobrosAlFacturador(cargo.clientId, email, true);
+    }
+  }
+
+  private readonly cobrosRevisadosEn = new Map<string, number>();
+
+  /**
+   * Los cobros del cliente llegan al Facturador como recibos que cancelan sus facturas, y los que
+   * se deshicieron se anulan ahí. Al abrir la cuenta se revisa cada tanto; al imputar o deshacer,
+   * en el momento. Si el Facturador no responde no corta nada: se reintenta la próxima vez.
+   */
+  private async cobrosAlFacturador(
+    clienteId: string,
+    email?: string,
+    forzar = false,
+  ): Promise<void> {
+    const ahora = Date.now();
+    if (!forzar && !toca(this.cobrosRevisadosEn.get(clienteId), ahora)) return;
+    try {
+      const cargos = await this.movimientos.findBy({
+        side: 'cliente',
+        clientId: clienteId,
+        tipo: 'cargo',
+      });
+      const imputaciones = cargos.length
+        ? await this.imputaciones.findBy({
+            cargoId: In(cargos.map((c) => c.id)),
+          })
+        : [];
+      const candidatas = imputaciones.filter(
+        (i) => !i.reciboDe && i.createdAt >= COBROS_AL_FACTURADOR_DESDE,
+      );
+      if (candidatas.length) {
+        const existentes = await this.facturacion.cobrosPorReferencia(
+          candidatas.map((i) => referenciaCobro(i.id)),
+          email,
+        );
+        const { registrar, anular } = cobrosAConciliar(candidatas, existentes);
+        const pagos = new Map(
+          (
+            await this.movimientos.findBy({
+              id: In([...new Set(imputaciones.map((i) => i.pagoId))]),
+            })
+          ).map((p) => [p.id, p]),
+        );
+        const porCargo = new Map(cargos.map((c) => [c.id, c]));
+        for (const i of registrar) {
+          const cargo = porCargo.get(i.cargoId);
+          const pago = pagos.get(i.pagoId);
+          if (!cargo || !pago) continue;
+          const facturas = facturasDelCobro(i, cargo);
+          const cobro = cobroParaFacturador(
+            i,
+            pago,
+            cargo,
+            facturas,
+            facturas.length && !i.documento
+              ? canceladoAntes(
+                  i,
+                  imputaciones,
+                  (id) => pagos.get(id)?.currency,
+                  facturas[0].moneda,
+                )
+              : 0,
+          );
+          if (cobro) {
+            await this.facturacion
+              .registrarCobro(cobro, email)
+              .catch((err: Error) => this.avisoCobro(i.id, err));
+          }
+        }
+        for (const i of anular) {
+          await this.facturacion
+            .anularCobro(
+              referenciaCobro(i.id),
+              i.reversalReason ?? 'Se deshizo el cobro en la cuenta corriente.',
+              email,
+            )
+            .catch((err: Error) => this.avisoCobro(i.id, err));
+        }
+      }
+    } catch (err) {
+      this.avisoCobro(null, err as Error);
+    } finally {
+      this.cobrosRevisadosEn.set(clienteId, ahora);
+    }
+  }
+
+  private avisoCobro(imputacionId: string | null, err: Error) {
+    this.logger.warn(
+      `No se pudo pasar al Facturador el cobro${imputacionId ? ` de la imputación ${imputacionId}` : ''}: ${err.message}`,
+    );
   }
 
   private anotarError(i: CcImputationEntity, err: unknown) {
@@ -2954,6 +3065,7 @@ export class CuentaCorrienteService {
         : null;
     await this.imputaciones.save(i);
     await this.eliminarAdicionales(i.id);
+    await this.cobrosDelCargo(i.cargoId, email);
     return this.presentarImputacion(i);
   }
 
