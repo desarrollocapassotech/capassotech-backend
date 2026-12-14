@@ -7,11 +7,20 @@ import { splitAmountIntoInstallments } from './installment.util';
  * - Mensual: todos los meses desde su fecha de inicio (sin fecha, todos).
  * - Único: solo el mes de su fecha.
  * - Anual: una vez por año, en el mes de su fecha, desde el año en que empieza.
+ * Un recurrente no se paga después de `endMonth` ni en los meses de `excludedMonths` (se eliminó
+ * desde un mes en adelante, o solo ese mes).
  */
 export function gastoDelMes(
-  expense: { periodicity: ExpensePeriodicity; expenseDate: string | null },
+  expense: {
+    periodicity: ExpensePeriodicity;
+    expenseDate: string | null;
+    endMonth?: string | null;
+    excludedMonths?: string[] | null;
+  },
   mes: string,
 ): boolean {
+  if (expense.endMonth && mes > expense.endMonth) return false;
+  if (expense.excludedMonths?.includes(mes)) return false;
   const [year, month] = mes.split('-').map(Number);
   const [anio, mesGasto] = (expense.expenseDate ?? '').split('-').map(Number);
   const conFecha = Number.isFinite(anio) && Number.isFinite(mesGasto) && anio > 0;

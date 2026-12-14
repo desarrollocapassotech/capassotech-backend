@@ -40,6 +40,12 @@ export class ExpensesController {
     return this.expensesService.update(id, body, user.email);
   }
 
+  /** Eliminar un gasto mensual o anual solo en un mes, o desde un mes en adelante. */
+  @Post(':id/quitar-desde-mes')
+  quitarDesdeMes(@Param('id') id: string, @Body() body: { alcance?: unknown; mes?: unknown }) {
+    return this.expensesService.quitarDesdeMes(id, body?.alcance, body?.mes);
+  }
+
   @Delete(':id')
   remove(@Param('id') id: string) {
     return this.expensesService.remove(id);

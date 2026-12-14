@@ -32,6 +32,8 @@ export interface ExpenseResponse extends ExpenseEntity {
   clientIds: string[];
 }
 
+import { gastoDelMes } from './gastos';
+
 @Injectable()
 export class ExpensesService {
   private readonly logger = new Logger(ExpensesService.name);
@@ -225,6 +227,60 @@ export class ExpensesService {
 
     void this.notifyExpenseWatchers(response, 'actualizado', actorEmail);
     return response;
+  }
+
+  /**
+   * Elimina un gasto mensual o anual solo en `mes` (lo saltea) o desde `mes` en adelante (lo corta
+   * en el mes anterior). Si así no queda ningún mes en que se pague, lo elimina del todo.
+   * Eliminarlo entero (también los meses anteriores) es `remove`.
+   */
+  async quitarDesdeMes(
+    id: string,
+    alcance: unknown,
+    mes: unknown,
+  ): Promise<{ eliminado: true } | { eliminado: false; gasto: ExpenseResponse }> {
+    if (alcance !== 'mes' && alcance !== 'desde') {
+      throw new BadRequestException("El alcance debe ser 'mes' o 'desde'.");
+    }
+    if (typeof mes !== 'string' || !/^\d{4}-\d{2}$/.test(mes)) {
+      throw new BadRequestException('El mes debe tener formato yyyy-MM.');
+    }
+    const expense = await this.findEntity(id);
+    if (expense.periodicity === ExpensePeriodicity.UNICO) {
+      throw new BadRequestException('Un gasto único se elimina entero.');
+    }
+    const inicio = expense.expenseDate?.slice(0, 7) ?? null;
+    if (alcance === 'desde') {
+      const [a, m] = mes.split('-').map(Number);
+      const anterior = m === 1 ? `${a - 1}-12` : `${a}-${String(m - 1).padStart(2, '0')}`;
+      if (inicio && anterior < inicio) {
+        await this.remove(id);
+        return { eliminado: true };
+      }
+      expense.endMonth = expense.endMonth && expense.endMonth < anterior ? expense.endMonth : anterior;
+    } else if (!expense.excludedMonths.includes(mes)) {
+      expense.excludedMonths = [...expense.excludedMonths, mes].sort();
+    }
+    // Sin ningún mes en que se pague (por ejemplo, el único que tenía), no tiene sentido dejarlo.
+    if (!(await this.quedaAlgunMes(expense))) {
+      await this.remove(id);
+      return { eliminado: true };
+    }
+    await this.expenseRepository.save(expense);
+    return { eliminado: false, gasto: await this.findOne(id) };
+  }
+
+  /** Si al gasto le queda algún mes en que se paga, entre su inicio y su fin (sin fin, siempre). */
+  private async quedaAlgunMes(expense: ExpenseEntity): Promise<boolean> {
+    if (!expense.endMonth) return true;
+    const inicio = expense.expenseDate?.slice(0, 7);
+    if (!inicio) return true;
+    for (let mes = inicio; mes <= expense.endMonth; ) {
+      if (gastoDelMes(expense, mes)) return true;
+      const [a, m] = mes.split('-').map(Number);
+      mes = m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, '0')}`;
+    }
+    return false;
   }
 
   async remove(id: string): Promise<void> {
