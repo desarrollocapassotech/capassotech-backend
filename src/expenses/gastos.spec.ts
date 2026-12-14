@@ -33,3 +33,14 @@ describe('partesDelGasto', () => {
     expect(partesDelGasto(100, []).size).toBe(0);
   });
 });
+
+describe('gastoDelMes con fin y meses salteados', () => {
+  const mensual = { periodicity: ExpensePeriodicity.MENSUAL, expenseDate: '2026-06-10' };
+  it('no se paga después de su último mes ni en los meses salteados', () => {
+    const gasto = { ...mensual, endMonth: '2026-11', excludedMonths: ['2026-09'] };
+    expect(gastoDelMes(gasto, '2026-08')).toBe(true);
+    expect(gastoDelMes(gasto, '2026-09')).toBe(false);
+    expect(gastoDelMes(gasto, '2026-11')).toBe(true);
+    expect(gastoDelMes(gasto, '2026-12')).toBe(false);
+  });
+});

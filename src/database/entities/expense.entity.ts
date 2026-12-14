@@ -39,6 +39,14 @@ export class ExpenseEntity {
   @Column({ type: 'text', nullable: true })
   notes: string | null;
 
+  /** Recurrentes: último mes (yyyy-MM) en que se paga; null, sin fin. */
+  @Column({ name: 'end_month', type: 'text', nullable: true })
+  endMonth: string | null;
+
+  /** Recurrentes: meses (yyyy-MM) en que no se paga, porque se eliminó solo ese mes. */
+  @Column({ name: 'excluded_months', type: 'text', array: true, default: () => "'{}'" })
+  excludedMonths: string[];
+
   @Column({ name: 'created_by', type: 'text', nullable: true })
   createdBy: string | null;
 
