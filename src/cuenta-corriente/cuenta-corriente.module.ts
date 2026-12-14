@@ -4,6 +4,8 @@ import { AuthModule } from '../auth/auth.module';
 import { CollaboratorsModule } from '../collaborators/collaborators.module';
 import {
   CcConfigEntity,
+  CcOwnerWithdrawalEntity,
+  CcWithdrawalReminderEntity,
   CcDueReminderEntity,
   CcImputationEntity,
   CcInstallmentPlanEntity,
@@ -30,6 +32,8 @@ import { ResendService } from '../common/resend.service';
   imports: [
     TypeOrmModule.forFeature([
       CcConfigEntity,
+      CcOwnerWithdrawalEntity,
+      CcWithdrawalReminderEntity,
       CcDueReminderEntity,
       CcPendingDigestSendEntity,
       CcMovementEntity,

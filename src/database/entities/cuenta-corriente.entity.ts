@@ -98,6 +98,14 @@ export class CcConfigEntity {
   @Column({ name: 'start_month', type: 'text' })
   startMonth: string;
 
+  /** Porcentaje del flujo neto del mes que se sugiere retirar para el sueldo del dueño (null: sin sugerencia). */
+  @Column({ name: 'owner_withdrawal_pct', type: 'numeric', precision: 5, scale: 2, nullable: true })
+  ownerWithdrawalPct: string | null;
+
+  /** Lo que la empresa tiene ahorrado al empezar el saldo del Flujo de caja, en ARS (null: cero). */
+  @Column({ name: 'opening_balance', type: 'numeric', precision: 14, scale: 2, nullable: true })
+  openingBalance: string | null;
+
   @Column({ name: 'updated_by', type: 'text', nullable: true })
   updatedBy: string | null;
 
@@ -290,6 +298,37 @@ export class CcDueReminderEntity {
 export class CcPendingDigestSendEntity {
   @PrimaryColumn({ name: 'send_date', type: 'date' })
   sendDate: string;
+
+  @CreateDateColumn({ name: 'sent_at', type: 'timestamptz' })
+  sentAt: Date;
+}
+
+// tracker.cc_owner_withdrawals: lo que el dueño saca cada mes para su sueldo, en ARS. Lo usa el
+// Flujo de caja del Panel: lo que sobra después del retiro queda para la empresa y pasa al mes
+// siguiente.
+@Entity({ name: 'cc_owner_withdrawals', schema: 'tracker' })
+export class CcOwnerWithdrawalEntity {
+  /** yyyy-MM. */
+  @PrimaryColumn({ type: 'text' })
+  month: string;
+
+  @Column({ type: 'numeric', precision: 14, scale: 2 })
+  amount: string;
+
+  @Column({ name: 'updated_by', type: 'text', nullable: true })
+  updatedBy: string | null;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+}
+
+// tracker.cc_withdrawal_reminders: un registro por aviso mensual del retiro del dueño ya mandado (el
+// mes del retiro). Evita repetir el email si el cron corre dos veces.
+@Entity({ name: 'cc_withdrawal_reminders', schema: 'tracker' })
+export class CcWithdrawalReminderEntity {
+  /** yyyy-MM del retiro que se pide cargar. */
+  @PrimaryColumn({ type: 'text' })
+  month: string;
 
   @CreateDateColumn({ name: 'sent_at', type: 'timestamptz' })
   sentAt: Date;

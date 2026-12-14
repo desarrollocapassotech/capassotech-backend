@@ -13,7 +13,7 @@ import type { MovimientoDeCaja } from './flujo-de-caja';
 //  2. Lo que todavía no se cargó: el cargo del mes de cada cuenta se genera al cerrar el mes, así
 //     que los de los meses que vienen se estiman con el promedio de sus últimos 3 cargos del mes,
 //     y se cobran o pagan el mes siguiente (vencen a los pocos días del cierre). Solo para las
-//     cuentas con algún cargo del mes en los últimos 3 meses cerrados.
+//     cuentas con cargo del mes en el último mes cerrado, y en la moneda de ese cargo.
 
 const MESES_PROMEDIO = 3;
 
@@ -79,23 +79,33 @@ export function proyeccionDeCaja(
   }
 
   // 2. Cargos del mes que todavía no existen: promedio de los últimos cerrados de cada cuenta.
+  //    Solo las cuentas con cargo del mes en el último mes cerrado (las que dejaron de facturar no
+  //    se proyectan), y solo en las monedas de ese mes: si la condición cambió de moneda, los
+  //    meses en la moneda vieja no cuentan, porque no son otro cargo sino el mismo con otro precio.
   const ultimoCerrado = sumarMeses(mesActual, -1);
   const desdePromedio = sumarMeses(mesActual, -MESES_PROMEDIO);
-  const porCuenta = new Map<string, { ejemplo: Cargo; meses: Map<string, number> }>();
+  // side|cuenta → moneda → mes → importe
+  const porCuenta = new Map<string, { ejemplo: Cargo; monedas: Map<string, Map<string, number>> }>();
   for (const c of movimientos) {
     if (c.tipo !== 'cargo' || c.origen !== 'mes' || !c.month) continue;
     if (c.month < desdePromedio || c.month > ultimoCerrado) continue;
     const cuentaId = c.side === 'cliente' ? c.clientId : c.collaboratorId;
     if (!cuentaId) continue;
-    const clave = `${c.side}|${cuentaId}|${c.currency}`;
-    const actual = porCuenta.get(clave) ?? { ejemplo: c, meses: new Map<string, number>() };
-    actual.meses.set(c.month, (actual.meses.get(c.month) ?? 0) + Number(c.amount));
+    const clave = `${c.side}|${cuentaId}`;
+    const actual = porCuenta.get(clave) ?? { ejemplo: c, monedas: new Map() };
+    const meses = actual.monedas.get(c.currency) ?? new Map<string, number>();
+    meses.set(c.month, (meses.get(c.month) ?? 0) + Number(c.amount));
+    actual.monedas.set(c.currency, meses);
     porCuenta.set(clave, actual);
   }
-  for (const { ejemplo, meses } of porCuenta.values()) {
-    const promedio = [...meses.values()].reduce((t, n) => t + n, 0) / meses.size;
-    // El cargo del mes M (desde el actual) se cobra o paga en M + 1.
-    for (let mes = primero; mes <= hasta; mes = sumarMeses(mes, 1)) anotar(ejemplo, mes, promedio);
+  for (const { ejemplo, monedas } of porCuenta.values()) {
+    for (const [moneda, meses] of monedas) {
+      if (!meses.has(ultimoCerrado)) continue;
+      const promedio = [...meses.values()].reduce((t, n) => t + n, 0) / meses.size;
+      const modelo = { ...ejemplo, currency: moneda } as Cargo;
+      // El cargo del mes M (desde el actual) se cobra o paga en M + 1.
+      for (let mes = primero; mes <= hasta; mes = sumarMeses(mes, 1)) anotar(modelo, mes, promedio);
+    }
   }
 
   const lista = (m: Map<string, MovimientoDeCaja>) =>
