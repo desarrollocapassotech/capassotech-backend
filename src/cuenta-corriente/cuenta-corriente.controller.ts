@@ -82,6 +82,48 @@ export class CuentaCorrienteController {
     return this.cc.proyeccionDeCaja(hasta);
   }
 
+  /** Para el Panel: lo que el dueño saca cada mes para su sueldo (ARS). */
+  @Get('flujo-de-caja/retiros')
+  retiros() {
+    return this.cc.listarRetiros();
+  }
+
+  /** Para la página del retiro: flujo neto del mes en ARS, lo cargado y el sugerido. */
+  @Get('flujo-de-caja/retiro')
+  resumenParaRetiro(@Query('mes') mes?: string) {
+    if (typeof mes !== 'string' || !/^\d{4}-\d{2}$/.test(mes)) {
+      throw new BadRequestException('El mes debe tener formato yyyy-MM.');
+    }
+    return this.cc.resumenParaRetiro(mes);
+  }
+
+  /** Lo que la empresa tiene ahorrado al empezar el saldo del Flujo de caja, en ARS (null: cero). */
+  @Put('flujo-de-caja/saldo-inicial')
+  guardarSaldoInicialEmpresa(@CurrentUser() u: Usuario, @Body() body: { importe?: unknown }) {
+    return this.cc.guardarSaldoInicialEmpresa(body?.importe ?? null, u.email);
+  }
+
+  /** Porcentaje del flujo neto del mes que se sugiere retirar (null lo quita). */
+  @Put('flujo-de-caja/retiro-porcentaje')
+  guardarRetiroPorcentaje(@CurrentUser() u: Usuario, @Body() body: { porcentaje?: unknown }) {
+    return this.cc.guardarRetiroPorcentaje(body?.porcentaje ?? null, u.email);
+  }
+
+  @Put('flujo-de-caja/retiros/:mes')
+  guardarRetiro(
+    @CurrentUser() u: Usuario,
+    @Param('mes') mes: string,
+    @Body() body: { importe?: unknown },
+  ) {
+    return this.cc.guardarRetiro(mes, body?.importe, u.email);
+  }
+
+  @Delete('flujo-de-caja/retiros/:mes')
+  @HttpCode(204)
+  async quitarRetiro(@Param('mes') mes: string) {
+    await this.cc.quitarRetiro(mes);
+  }
+
   @Get('cuentas/:side')
   cuentas(@Param('side') side: string) {
     return this.cc.listarCuentas(side);

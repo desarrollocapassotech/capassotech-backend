@@ -1,7 +1,13 @@
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { ResendService } from '../common/resend.service';
-import { CcDueReminderEntity, CcPendingDigestSendEntity, CollaboratorEntity, UserRole } from '../database/entities';
+import {
+  CcDueReminderEntity,
+  CcPendingDigestSendEntity,
+  CcWithdrawalReminderEntity,
+  CollaboratorEntity,
+  UserRole,
+} from '../database/entities';
 import { CuentaCorrienteService } from './cuenta-corriente.service';
 import { pendientesSubject, vencimientosSubject } from './vencimientos-notification.template';
 import { VencimientosService } from './vencimientos.service';
@@ -43,21 +49,42 @@ function setup(cargos = [cobro, pago], env: Record<string, string> = { CC_DUE_RE
       enviados.delete(k.sendDate);
     }),
   };
+  const mesesAvisados = new Set<string>();
+  const avisosRetiro = {
+    insert: jest.fn(async (k: { month: string }) => {
+      if (mesesAvisados.has(k.month)) throw Object.assign(new Error('duplicate'), { code: '23505' });
+      mesesAvisados.add(k.month);
+    }),
+    delete: jest.fn(async (k: { month: string }) => {
+      mesesAvisados.delete(k.month);
+    }),
+  };
   const colaboradores = { find: jest.fn().mockResolvedValue([admin, contable, dev]) };
   const cc = {
     cargosQueVencen: jest.fn().mockResolvedValue(cargos),
     cargosPendientes: jest.fn().mockResolvedValue(cargos),
+    resumenParaRetiro: jest.fn(async (mes: string) => ({
+      mes,
+      ingresos: 10_000_000,
+      egresos: 6_000_000,
+      flujoNeto: 4_000_000,
+      tc: 1500,
+      porcentaje: 50,
+      sugerido: 2_000_000,
+      cargado: null as number | null,
+    })),
   };
   const resend = { send: jest.fn().mockResolvedValue(true) };
   const service = new VencimientosService(
     avisos as unknown as Repository<CcDueReminderEntity>,
     resumenes as unknown as Repository<CcPendingDigestSendEntity>,
+    avisosRetiro as unknown as Repository<CcWithdrawalReminderEntity>,
     colaboradores as unknown as Repository<CollaboratorEntity>,
     cc as unknown as CuentaCorrienteService,
     resend as unknown as ResendService,
     { get: (k: string) => env[k] } as unknown as ConfigService,
   );
-  return { service, resend, cc, reservados, enviados };
+  return { service, resend, cc, reservados, enviados, mesesAvisados };
 }
 
 describe('VencimientosService', () => {
@@ -176,5 +203,35 @@ describe('vencimientosSubject', () => {
   it('nombra solo lo que hay', () => {
     expect(vencimientosSubject([cobro, { ...cobro, id: 'm3' }])).toBe('Hoy vencen 2 cobros de la cuenta corriente');
     expect(vencimientosSubject([pago])).toBe('Hoy vence 1 pago de la cuenta corriente');
+  });
+
+  describe('recordatorio del retiro', () => {
+    it('el día 1 pide cargar el retiro del mes que cerró, con el sugerido, una sola vez', async () => {
+      const { service, resend, cc } = setup();
+      expect(await service.avisarRetiroDelMes('2027-02-01')).toEqual({ sent: 1 });
+      expect(cc.resumenParaRetiro).toHaveBeenCalledWith('2027-01');
+      const { to, subject, html } = resend.send.mock.calls[0][0];
+      expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
+      expect(subject).toBe('Cargá tu sueldo de enero 2027');
+      expect(html).toContain('50% del flujo neto');
+      expect(html).toContain('/admin/retiro?mes=2027-01');
+      expect(await service.avisarRetiroDelMes('2027-02-01')).toEqual({ sent: 0 });
+      expect(resend.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('no avisa si el retiro ya se cargó ni antes del arranque', async () => {
+      const { service, resend, cc } = setup();
+      cc.resumenParaRetiro.mockResolvedValueOnce({ ...(await cc.resumenParaRetiro('2027-01')), cargado: 1 });
+      expect(await service.avisarRetiroDelMes('2027-02-01')).toEqual({ sent: 0 });
+      expect(await service.avisarRetiroDelMes('2026-12-01')).toEqual({ sent: 0 });
+      expect(resend.send).not.toHaveBeenCalled();
+    });
+
+    it('si el email no sale, libera el mes para reintentar', async () => {
+      const { service, resend, mesesAvisados } = setup();
+      resend.send.mockResolvedValueOnce(false);
+      expect(await service.avisarRetiroDelMes('2027-03-01')).toEqual({ sent: 0 });
+      expect(mesesAvisados.has('2027-02')).toBe(false);
+    });
   });
 });

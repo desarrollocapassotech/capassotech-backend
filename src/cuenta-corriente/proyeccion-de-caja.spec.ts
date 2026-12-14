@@ -81,6 +81,25 @@ describe('proyeccionDeCaja', () => {
     ]);
   });
 
+  it('no proyecta cuentas que dejaron de facturar ni la moneda vieja si la condición cambió', () => {
+    const r = proyeccionDeCaja(
+      { mesActual: '2026-12', hasta: '2027-01' },
+      [
+        // Cambió de ARS a USD en noviembre.
+        cargo({ id: '1', origen: 'mes', month: '2026-10', date: '2026-11-01', amount: '3000000' }),
+        cargo({ id: '2', origen: 'mes', month: '2026-11', date: '2026-12-01', amount: '1890', currency: 'USD' }),
+        // Facturó en octubre y no en noviembre.
+        cargo({ id: '3', clientId: 'c2', origen: 'mes', month: '2026-10', date: '2026-11-01', amount: '500' }),
+      ],
+      [
+        { cargoId: '1', amount: '3000000' },
+        { cargoId: '2', amount: '1890' },
+        { cargoId: '3', amount: '500' },
+      ],
+    );
+    expect(r.cobros).toEqual([{ cuentaId: 'c1', mes: '2027-01', moneda: 'USD', importe: 1890 }]);
+  });
+
   it('no proyecta nada si `hasta` no pasa del mes actual', () => {
     const r = proyeccionDeCaja({ mesActual: '2026-12', hasta: '2026-12' }, [cargo({ id: 'a', date: '2026-10-01', amount: '1' })], []);
     expect(r).toEqual({ cobros: [], pagos: [] });

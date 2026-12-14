@@ -169,3 +169,48 @@ export function buildPendientesHtml(fecha: string, cargos: CargoPendiente[], url
       boton(urlCuentaCorriente(urlBase, soloColaboradores ? 'colaborador' : undefined), 'Ver cuenta corriente'),
   });
 }
+
+// ── Aviso mensual del retiro del dueño ──────────────────────────────────────
+
+const MESES_LARGOS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const mesLargo = (mes: string) => `${MESES_LARGOS[Number(mes.slice(5, 7)) - 1]} ${mes.slice(0, 4)}`;
+
+export interface ResumenRetiro {
+  mes: string;
+  ingresos: number;
+  egresos: number;
+  flujoNeto: number;
+  porcentaje: number | null;
+  sugerido: number | null;
+}
+
+export function retiroSubject(r: ResumenRetiro): string {
+  return `Cargá tu sueldo de ${mesLargo(r.mes)}`;
+}
+
+/** Recordatorio para cargar el retiro del mes que cerró, con el sugerido según el porcentaje fijado. */
+export function buildRetiroHtml(r: ResumenRetiro, urlBase: string): string {
+  const fila = (texto: string, valor: string, fuerte = false) => `
+    <tr>
+      <td style="padding:6px 0; font-size:14px; color:#374151;${fuerte ? ' font-weight:700;' : ''}">${escapeHtml(texto)}</td>
+      <td style="padding:6px 0; font-size:14px; text-align:right; white-space:nowrap; color:#111827;${fuerte ? ' font-weight:700;' : ''}">${escapeHtml(valor)}</td>
+    </tr>`;
+  const sugerencia =
+    r.sugerido == null
+      ? `<p style="margin:16px 0 0; font-size:14px; color:#374151;">No hay un porcentaje fijado para sugerir el retiro: se fija en la fila "Retiro para sueldo" del Flujo de caja del Panel.</p>`
+      : `<p style="margin:16px 0 0; font-size:15px; color:#111827;">Sugerido (${r.porcentaje}% del flujo neto): <strong>${escapeHtml(dinero(r.sugerido, 'ARS'))}</strong></p>`;
+  const url = `${urlBase.replace(/\/$/, '')}/admin/retiro?${new URLSearchParams({ mes: r.mes })}`;
+  return buildEmailShell({
+    eyebrow: 'Flujo de caja',
+    title: `Sueldo de ${mesLargo(r.mes)}`,
+    intro: `Todavía no se cargó cuánto sacás para tu sueldo de ${mesLargo(r.mes)}. Lo que no retires queda para la empresa y pasa al mes siguiente.`,
+    bodyHtml:
+      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;">` +
+      fila('Ingresos', dinero(r.ingresos, 'ARS')) +
+      fila('Egresos', dinero(r.egresos, 'ARS')) +
+      fila('Flujo neto del mes', dinero(r.flujoNeto, 'ARS'), true) +
+      `</table>` +
+      sugerencia +
+      boton(url, 'Cargar el retiro'),
+  });
+}

@@ -21,6 +21,7 @@ import {
   BillingCurrency,
   UserRole,
   CcConfigEntity,
+  CcOwnerWithdrawalEntity,
   CcImputationEntity,
   CcInstallmentPlanEntity,
   CcMovementEntity,
@@ -90,6 +91,7 @@ import { gastoDelMes, partesDelGasto } from '../expenses/gastos';
 import { reciboConfirmado, reciboEnviado } from './unificar-recibos';
 import { flujoDeCaja } from './flujo-de-caja';
 import { proyeccionDeCaja } from './proyeccion-de-caja';
+import { resumenDelMes, retiroSugerido } from './retiros';
 import {
   cargoParaRevisar,
   cargosParaRefrescar,
@@ -286,6 +288,8 @@ export class CuentaCorrienteService {
   constructor(
     @InjectRepository(CcConfigEntity)
     private readonly config: Repository<CcConfigEntity>,
+    @InjectRepository(CcOwnerWithdrawalEntity)
+    private readonly retiros: Repository<CcOwnerWithdrawalEntity>,
     @InjectRepository(CcMovementEntity)
     private readonly movimientos: Repository<CcMovementEntity>,
     @InjectRepository(CcImputationEntity)
@@ -320,7 +324,11 @@ export class CuentaCorrienteService {
 
   async obtenerConfig() {
     const c = await this.config.findOneBy({ id: 1 });
-    return { mesInicio: c?.startMonth ?? null };
+    return {
+      mesInicio: c?.startMonth ?? null,
+      retiroPorcentaje: c?.ownerWithdrawalPct == null ? null : Number(c.ownerWithdrawalPct),
+      saldoInicialEmpresa: c?.openingBalance == null ? null : Number(c.openingBalance),
+    };
   }
 
   /**
@@ -1388,6 +1396,80 @@ export class CuentaCorrienteService {
       date: Between(`${anio}-01-01`, `${anio}-12-31`),
     });
     return flujoDeCaja(n, pagos);
+  }
+
+  /** Para el Flujo de caja del Panel: lo que el dueño sacó (o va a sacar) cada mes para su sueldo, en ARS. */
+  async listarRetiros() {
+    const filas = await this.retiros.find({ order: { month: 'ASC' } });
+    return filas.map((r) => ({ mes: r.month, importe: Number(r.amount) }));
+  }
+
+  /** Guarda el retiro del dueño de un mes (ARS). Cero lo guarda como cero: ese mes no saca nada. */
+  async guardarRetiro(mes: string, importe: unknown, email?: string) {
+    if (!MES.test(mes)) throw new BadRequestException('El mes debe tener formato yyyy-MM.');
+    const n = Number(importe);
+    if (typeof importe !== 'number' || !Number.isFinite(n) || n < 0) {
+      throw new BadRequestException('El importe tiene que ser un número mayor o igual a cero.');
+    }
+    await this.retiros.save({ month: mes, amount: redondear(n).toFixed(2), updatedBy: email ?? null });
+    return { mes, importe: redondear(n) };
+  }
+
+  /** Fija el porcentaje del flujo neto del mes que se sugiere retirar (null: sin sugerencia). */
+  async guardarRetiroPorcentaje(porcentaje: unknown, email?: string) {
+    const n = porcentaje === null ? null : Number(porcentaje);
+    if (n !== null && (typeof porcentaje !== 'number' || !Number.isFinite(n) || n < 0 || n > 100)) {
+      throw new BadRequestException('El porcentaje tiene que estar entre 0 y 100.');
+    }
+    const c = await this.config.findOneBy({ id: 1 });
+    if (!c) throw new BadRequestException('Primero hay que fijar el mes de arranque de la cuenta corriente.');
+    c.ownerWithdrawalPct = n === null ? null : n.toFixed(2);
+    c.updatedBy = email ?? c.updatedBy;
+    await this.config.save(c);
+    return { retiroPorcentaje: n };
+  }
+
+  /** Lo que la empresa tiene ahorrado al empezar el saldo del Flujo de caja, en ARS (null: cero). */
+  async guardarSaldoInicialEmpresa(importe: unknown, email?: string) {
+    const n = importe === null ? null : Number(importe);
+    if (n !== null && (typeof importe !== 'number' || !Number.isFinite(n) || n < 0)) {
+      throw new BadRequestException('El saldo tiene que ser un número mayor o igual a cero.');
+    }
+    const c = await this.config.findOneBy({ id: 1 });
+    if (!c) throw new BadRequestException('Primero hay que fijar el mes de arranque de la cuenta corriente.');
+    c.openingBalance = n === null ? null : redondear(n).toFixed(2);
+    c.updatedBy = email ?? c.updatedBy;
+    await this.config.save(c);
+    return { saldoInicialEmpresa: n === null ? null : redondear(n) };
+  }
+
+  /**
+   * Para el aviso mensual del retiro: ingresos, egresos y flujo neto del mes en ARS (lo real, como
+   * en el Flujo de caja), el retiro ya cargado (si hay) y el sugerido según el porcentaje fijado.
+   */
+  async resumenParaRetiro(mes: string) {
+    const [anio] = mes.split('-');
+    const [pagos, gastos, { rate }, { retiroPorcentaje }, cargado] = await Promise.all([
+      this.movimientos.findBy({ tipo: 'pago', date: Between(`${anio}-01-01`, `${anio}-12-31`) }),
+      this.gastos.find(),
+      this.tipoDeCambio.getUsdRate(mes),
+      this.obtenerConfig(),
+      this.retiros.findOneBy({ month: mes }),
+    ]);
+    const resumen = resumenDelMes(mes, flujoDeCaja(Number(anio), pagos), gastos, rate);
+    return {
+      ...resumen,
+      tc: rate,
+      porcentaje: retiroPorcentaje,
+      sugerido: retiroSugerido(resumen.flujoNeto, retiroPorcentaje),
+      cargado: cargado ? Number(cargado.amount) : null,
+    };
+  }
+
+  /** Quita el retiro cargado de un mes: vuelve a estimarse con el último cargado. */
+  async quitarRetiro(mes: string) {
+    if (!MES.test(mes)) throw new BadRequestException('El mes debe tener formato yyyy-MM.');
+    await this.retiros.delete({ month: mes });
   }
 
   /**
