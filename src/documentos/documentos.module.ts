@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
+import { ResendService } from '../common/resend.service';
 import {
+  ClientEntity,
   CollaboratorEntity,
   ProjectCollaboratorEntity,
   ProjectDocumentEntity,
+  ProjectDocumentShareEntity,
   ProjectEntity,
 } from '../database/entities';
 import { DocumentosPublicosController } from './documentos-publicos.controller';
@@ -18,10 +21,12 @@ import { DocumentosService } from './documentos.service';
       ProjectEntity,
       CollaboratorEntity,
       ProjectCollaboratorEntity,
+      ClientEntity,
+      ProjectDocumentShareEntity,
     ]),
     AuthModule,
   ],
   controllers: [DocumentosController, DocumentosPublicosController],
-  providers: [DocumentosService],
+  providers: [DocumentosService, ResendService],
 })
 export class DocumentosModule {}
