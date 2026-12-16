@@ -26,6 +26,7 @@ import { ProjectBillingTermEntity } from './project-billing-term.entity';
 import { ProjectCollaboratorEntity } from './project-collaborator.entity';
 import { ProjectDeliverableEntity } from './project-deliverable.entity';
 import { ProjectDocumentEntity } from './project-document.entity';
+import { ProjectDocumentShareEntity } from './project-document-share.entity';
 import { ProjectEntity } from './project.entity';
 import { TimeEntryEntity } from './time-entry.entity';
 import { TicketAttachmentEntity } from './ticket-attachment.entity';
@@ -53,6 +54,7 @@ export * from './project-billing-term.entity';
 export * from './project-collaborator.entity';
 export * from './project-deliverable.entity';
 export * from './project-document.entity';
+export * from './project-document-share.entity';
 export * from './project.entity';
 export * from './time-entry.entity';
 export * from './ticket-attachment.entity';
@@ -72,6 +74,7 @@ export const entities = [
   ProjectCollaboratorEntity,
   ProjectDeliverableEntity,
   ProjectDocumentEntity,
+  ProjectDocumentShareEntity,
   ClientFunctionalAnalystEntity,
   ClientHoursAlertEntity,
   ClientReceiptEntity,

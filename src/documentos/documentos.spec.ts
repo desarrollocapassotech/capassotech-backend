@@ -1,5 +1,7 @@
+import { correoDeDocumentoCompartido } from './documento-compartido.template';
 import {
   contenidoValido,
+  correoValido,
   esImagenDeDocumento,
   nuevoTokenPublico,
   sanearHtml,
@@ -111,5 +113,36 @@ describe('imágenes', () => {
       'jpg',
     );
     expect(tipoDeImagen(Buffer.from('<svg onload="x"></svg>'))).toBeNull();
+  });
+});
+
+describe('compartir por correo', () => {
+  it('normaliza y valida correos', () => {
+    expect(correoValido('  Ana.Perez@Empresa.com ')).toBe(
+      'ana.perez@empresa.com',
+    );
+    expect(correoValido('ana@empresa')).toBeNull();
+    expect(correoValido('ana perez@empresa.com')).toBeNull();
+    expect(correoValido('<x>@empresa.com')).toBeNull();
+    expect(correoValido(42)).toBeNull();
+  });
+
+  it('el mail escapa título y mensaje, y solo ofrece editar a quien puede', () => {
+    const base = {
+      quien: 'Ana',
+      titulo: '<b>Plan</b>',
+      mensaje: '<script>x</script>',
+      enlacePublico: 'https://tracker.capasso.tech/d/abc',
+    };
+    const html = correoDeDocumentoCompartido(base);
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;b&gt;Plan&lt;/b&gt;');
+    expect(html).not.toContain('Editar en el tracker');
+    expect(
+      correoDeDocumentoCompartido({
+        ...base,
+        enlaceTracker: 'https://tracker.capasso.tech/documentos/1',
+      }),
+    ).toContain('Editar en el tracker');
   });
 });

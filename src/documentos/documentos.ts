@@ -152,3 +152,16 @@ export function nuevoTokenPublico(): string {
 export function tokenPublicoValido(valor: unknown): valor is string {
   return typeof valor === 'string' && /^[A-Za-z0-9_-]{32}$/.test(valor);
 }
+
+/** Con cuántas direcciones se puede compartir un documento de una vez. */
+export const MAXIMO_DESTINATARIOS = 20;
+
+const CORREO =
+  /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$/;
+
+/** El correo en minúsculas y sin espacios, o null si no parece un correo. */
+export function correoValido(valor: unknown): string | null {
+  if (typeof valor !== 'string') return null;
+  const email = valor.trim().toLowerCase();
+  return email.length <= 254 && CORREO.test(email) ? email : null;
+}
