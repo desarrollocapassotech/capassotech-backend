@@ -25,6 +25,7 @@ import { MonthlyExchangeRateEntity } from './monthly-exchange-rate.entity';
 import { ProjectBillingTermEntity } from './project-billing-term.entity';
 import { ProjectCollaboratorEntity } from './project-collaborator.entity';
 import { ProjectDeliverableEntity } from './project-deliverable.entity';
+import { ProjectDocumentEntity } from './project-document.entity';
 import { ProjectEntity } from './project.entity';
 import { TimeEntryEntity } from './time-entry.entity';
 import { TicketAttachmentEntity } from './ticket-attachment.entity';
@@ -51,6 +52,7 @@ export * from './monthly-exchange-rate.entity';
 export * from './project-billing-term.entity';
 export * from './project-collaborator.entity';
 export * from './project-deliverable.entity';
+export * from './project-document.entity';
 export * from './project.entity';
 export * from './time-entry.entity';
 export * from './ticket-attachment.entity';
@@ -69,6 +71,7 @@ export const entities = [
   ProjectBillingTermEntity,
   ProjectCollaboratorEntity,
   ProjectDeliverableEntity,
+  ProjectDocumentEntity,
   ClientFunctionalAnalystEntity,
   ClientHoursAlertEntity,
   ClientReceiptEntity,

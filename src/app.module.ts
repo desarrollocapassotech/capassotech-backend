@@ -9,6 +9,7 @@ import { ClientsModule } from './clients/clients.module';
 import { CollaboratorsModule } from './collaborators/collaborators.module';
 import { CollaboratorPerformanceModule } from './collaborator-performance/collaborator-performance.module';
 import { DatabaseModule } from './database/database.module';
+import { DocumentosModule } from './documentos/documentos.module';
 import { ExchangeRateModule } from './exchange-rate/exchange-rate.module';
 import { ExpensesModule } from './expenses/expenses.module';
 import { HealthModule } from './health/health.module';
@@ -29,6 +30,7 @@ import { TimeEntriesModule } from './time-entries/time-entries.module';
     ScheduleModule.forRoot(),
     DatabaseModule,
     AuthModule,
+    DocumentosModule,
     BirthdayRemindersModule,
     CollaboratorsModule,
     CollaboratorPerformanceModule,
