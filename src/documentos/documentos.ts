@@ -1,83 +1,44 @@
+import { randomBytes } from 'crypto';
 import sanitizeHtml from 'sanitize-html';
-import {
-  PROJECT_DOCUMENT_CATEGORIES,
-  type ProjectDocumentCategory,
-} from '../database/entities/project-document.entity';
 
-// Reglas de la sección Documentos que no dependen de la base ni de Storage (con tests).
+// Reglas de la sección Documentos que no dependen de la base (con tests).
 
-export const TAMANIO_MAXIMO_ARCHIVO = 20 * 1024 * 1024;
-/** El HTML de un documento de texto, ya saneado. Sin imágenes, alcanza y sobra. */
+/** El HTML de un documento, ya saneado. Las imágenes van por URL, así que alcanza y sobra. */
 export const TAMANIO_MAXIMO_HTML = 1024 * 1024;
 export const LARGO_MAXIMO_TITULO = 200;
+export const TAMANIO_MAXIMO_IMAGEN = 5 * 1024 * 1024;
 
-export interface TipoDeDocumento {
-  extension: 'pdf' | 'docx' | 'doc';
-  contentType: string;
-}
+/** Carpeta de Firebase Storage donde van las imágenes de los documentos. */
+export const CARPETA_IMAGENES = 'documentos/imagenes';
 
-const PDF: TipoDeDocumento = {
-  extension: 'pdf',
-  contentType: 'application/pdf',
-};
-const DOCX: TipoDeDocumento = {
-  extension: 'docx',
-  contentType:
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-};
-const DOC: TipoDeDocumento = {
-  extension: 'doc',
-  contentType: 'application/msword',
-};
-
-export const TIPO_POR_EXTENSION: Record<string, string> = {
-  pdf: PDF.contentType,
-  docx: DOCX.contentType,
-  doc: DOC.contentType,
-};
-
-/**
- * Qué es el archivo según sus primeros bytes, no según lo que dice el navegador. Un .docx es un
- * zip: se acepta solo si el nombre termina en .docx, para no tomar cualquier zip como Word.
- */
-export function tipoDeDocumento(
-  buffer: Buffer,
-  nombre: string,
-): TipoDeDocumento | null {
-  if (buffer.length < 8) return null;
-  const extension = nombre.toLowerCase().split('.').pop() ?? '';
-  if (buffer.subarray(0, 5).toString('latin1') === '%PDF-') return PDF;
-  const esZip =
-    buffer[0] === 0x50 &&
-    buffer[1] === 0x4b &&
-    buffer[2] === 0x03 &&
-    buffer[3] === 0x04;
-  if (esZip && extension === 'docx' && buffer.includes(Buffer.from('word/')))
-    return DOCX;
-  const esOle = buffer
-    .subarray(0, 8)
-    .equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
-  if (esOle && extension === 'doc') return DOC;
+/** El tipo de una imagen por sus primeros bytes (no por el nombre). Sin SVG: puede traer scripts. */
+export function tipoDeImagen(
+  bytes: Buffer,
+): { mime: string; extension: string } | null {
+  const empieza = (...b: number[]) => b.every((x, i) => bytes[i] === x);
+  if (empieza(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+    return { mime: 'image/png', extension: 'png' };
+  if (empieza(0xff, 0xd8, 0xff))
+    return { mime: 'image/jpeg', extension: 'jpg' };
+  if (empieza(0x47, 0x49, 0x46, 0x38))
+    return { mime: 'image/gif', extension: 'gif' };
+  if (
+    bytes.length >= 12 &&
+    bytes.toString('latin1', 0, 4) === 'RIFF' &&
+    bytes.toString('latin1', 8, 12) === 'WEBP'
+  )
+    return { mime: 'image/webp', extension: 'webp' };
   return null;
 }
 
-/** multer entrega el nombre en latin1. Sin barras ni caracteres de control. */
-export function nombreDeArchivo(original: string): string {
-  const utf8 = Buffer.from(original, 'latin1').toString('utf8');
-  const limpio = Array.from(utf8)
-    .filter((c) => {
-      const codigo = c.charCodeAt(0);
-      return codigo > 0x1f && codigo !== 0x7f && c !== '/' && c !== '\\';
-    })
-    .join('')
-    .trim();
-  return limpio.slice(0, 200) || 'documento';
-}
+const IMAGEN_PROPIA = new RegExp(
+  '^https://firebasestorage\\.googleapis\\.com/v0/b/[a-z0-9._-]+/o/documentos%2Fimagenes%2F' +
+    '[0-9a-f-]{36}\\.(png|jpg|gif|webp)\\?alt=media&(amp;)?token=[0-9a-f-]{36}$',
+);
 
-/** El título sin el nombre de la extensión, para cuando se sube un archivo sin título. */
-export function tituloDesdeArchivo(nombre: string): string {
-  return nombre.replace(/\.(pdf|docx?|PDF|DOCX?)$/, '').trim() || nombre;
-}
+/** Solo se muestran imágenes que se subieron desde el editor (no de otros sitios). */
+export const esImagenDeDocumento = (src: unknown) =>
+  typeof src === 'string' && IMAGEN_PROPIA.test(src);
 
 export function tituloValido(valor: unknown): string | null {
   if (typeof valor !== 'string') return null;
@@ -86,18 +47,10 @@ export function tituloValido(valor: unknown): string | null {
   return titulo;
 }
 
-export function categoriaValida(
-  valor: unknown,
-): ProjectDocumentCategory | null {
-  if (valor === undefined || valor === null || valor === '') return 'general';
-  return PROJECT_DOCUMENT_CATEGORIES.includes(valor as ProjectDocumentCategory)
-    ? (valor as ProjectDocumentCategory)
-    : null;
-}
-
 /**
- * Deja solo lo que produce el editor (títulos, listas, tareas, tablas, código, links). Saca
- * scripts, estilos, eventos e imágenes: lo que se guarda se muestra a otros usuarios.
+ * Deja solo lo que produce el editor (títulos, listas, tareas, tablas, código, links e imágenes
+ * subidas desde el editor). Saca scripts, estilos, eventos e imágenes de afuera: lo que se guarda
+ * se muestra a otros usuarios y en el enlace público.
  */
 export function sanearHtml(html: string): string {
   return sanitizeHtml(html, {
@@ -134,6 +87,7 @@ export function sanearHtml(html: string): string {
       'td',
       'colgroup',
       'col',
+      'img',
     ],
     allowedAttributes: {
       a: ['href', 'target', 'rel'],
@@ -144,10 +98,14 @@ export function sanearHtml(html: string): string {
       td: ['colspan', 'rowspan'],
       ol: ['start'],
       col: ['style'],
+      img: ['src', 'alt', 'title'],
     },
     allowedStyles: { col: { 'min-width': [/^\d+px$/], width: [/^\d+px$/] } },
     allowedSchemes: ['http', 'https', 'mailto'],
-    allowedSchemesAppliedToAttributes: ['href'],
+    allowedSchemesAppliedToAttributes: ['href', 'src'],
+    allowedSchemesByTag: { img: ['https'] },
+    exclusiveFilter: (frame) =>
+      frame.tag === 'img' && !esImagenDeDocumento(frame.attribs.src),
     transformTags: {
       a: sanitizeHtml.simpleTransform('a', {
         target: '_blank',
@@ -186,11 +144,11 @@ export function contenidoValido(
   return { html };
 }
 
-/** Nombre del archivo para el encabezado Content-Disposition (con acentos). */
-export function contentDisposition(
-  nombre: string,
-  modo: 'inline' | 'attachment',
-): string {
-  const ascii = nombre.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
-  return `${modo}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(nombre)}`;
+/** Token del enlace público: 32 caracteres al azar (192 bits), no se puede adivinar. */
+export function nuevoTokenPublico(): string {
+  return randomBytes(24).toString('base64url');
+}
+
+export function tokenPublicoValido(valor: unknown): valor is string {
+  return typeof valor === 'string' && /^[A-Za-z0-9_-]{32}$/.test(valor);
 }

@@ -9,14 +9,11 @@ import {
   Patch,
   Post,
   Query,
-  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
-import { UserRole } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import {
@@ -24,16 +21,22 @@ import {
   FirebaseAuthGuard,
 } from '../auth/guards/firebase-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { contentDisposition, TAMANIO_MAXIMO_ARCHIVO } from './documentos';
-import { DocumentosService, type DatosDocumento } from './documentos.service';
+import {
+  DocumentosService,
+  EDITORES,
+  LECTORES,
+  type DatosDocumento,
+} from './documentos.service';
+import { TAMANIO_MAXIMO_IMAGEN } from './documentos';
 
 type Usuario = AuthenticatedRequest['user'];
 
-// Sección Documentos: documentos de texto y archivos PDF/Word de cada proyecto. Para admin,
-// analistas funcionales y QA; todos ven y editan los de cualquier proyecto, y solo admin borra
-// los que subió otro.
+// Sección Documentos: documentos de texto enriquecido de cada proyecto. Admin, analistas
+// funcionales y QA ven, editan y comparten los de cualquier proyecto (solo admin borra los que
+// creó otro). Colaboradores y PM solo leen los de sus proyectos. Contable y cliente no entran.
+// El enlace público se lee en DocumentosPublicosController.
 @UseGuards(FirebaseAuthGuard, RolesGuard)
-@Roles(UserRole.ADMIN, UserRole.ANALISTA_FUNCIONAL, UserRole.QA_TESTER)
+@Roles(...EDITORES, ...LECTORES)
 @Controller('documentos')
 export class DocumentosController {
   constructor(private readonly documentos: DocumentosService) {}
@@ -48,43 +51,24 @@ export class DocumentosController {
     return this.documentos.detalle(id, u);
   }
 
-  /** El archivo de un documento, para verlo (PDF) o bajarlo (?descargar=1). */
-  @Get(':id/archivo')
-  async archivo(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Query('descargar') descargar: string | undefined,
-    @Res() res: Response,
-  ) {
-    const a = await this.documentos.archivo(id);
-    res.setHeader('Content-Type', a.tipo);
-    res.setHeader(
-      'Content-Disposition',
-      contentDisposition(a.nombre, descargar ? 'attachment' : 'inline'),
-    );
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(a.buffer);
-  }
-
   @Post()
-  crearTexto(@Body() body: DatosDocumento, @CurrentUser() u: Usuario) {
-    return this.documentos.crearTexto(body ?? {}, u);
+  @Roles(...EDITORES)
+  crear(@Body() body: DatosDocumento, @CurrentUser() u: Usuario) {
+    return this.documentos.crear(body ?? {}, u);
   }
 
-  /** Multipart: file + projectId, title (opcional: si falta, el nombre del archivo) y category. */
-  @Post('archivos')
+  /** Imagen para insertar en el texto: se sube a Storage y vuelve su dirección. */
+  @Post('imagenes')
+  @Roles(...EDITORES)
   @UseInterceptors(
-    FileInterceptor('file', { limits: { fileSize: TAMANIO_MAXIMO_ARCHIVO } }),
+    FileInterceptor('file', { limits: { fileSize: TAMANIO_MAXIMO_IMAGEN } }),
   )
-  subirArchivo(
-    @UploadedFile() file: Express.Multer.File,
-    @Body() body: DatosDocumento,
-    @CurrentUser() u: Usuario,
-  ) {
-    return this.documentos.subirArchivo(file, body ?? {}, u);
+  subirImagen(@UploadedFile() file: Express.Multer.File | undefined) {
+    return this.documentos.subirImagen(file);
   }
 
   @Patch(':id')
+  @Roles(...EDITORES)
   editar(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: DatosDocumento,
@@ -93,7 +77,26 @@ export class DocumentosController {
     return this.documentos.editar(id, body ?? {}, u);
   }
 
+  /** Activa el enlace público del documento. */
+  @Post(':id/enlace-publico')
+  @Roles(...EDITORES)
+  @HttpCode(200)
+  compartir(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: Usuario) {
+    return this.documentos.compartir(id, u);
+  }
+
+  /** Lo desactiva: el enlace que se pasó deja de andar. */
+  @Delete(':id/enlace-publico')
+  @Roles(...EDITORES)
+  dejarDeCompartir(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() u: Usuario,
+  ) {
+    return this.documentos.dejarDeCompartir(id, u);
+  }
+
   @Delete(':id')
+  @Roles(...EDITORES)
   @HttpCode(204)
   async eliminar(
     @Param('id', ParseUUIDPipe) id: string,

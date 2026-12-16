@@ -7,24 +7,9 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-/** texto: escrito en el editor (HTML saneado). archivo: un PDF o un Word subido. */
-export type ProjectDocumentKind = 'texto' | 'archivo';
-export const PROJECT_DOCUMENT_KINDS: ProjectDocumentKind[] = [
-  'texto',
-  'archivo',
-];
-
-/** Para quién es, sobre todo: análisis funcional, pruebas (QA) o general. */
-export type ProjectDocumentCategory = 'funcional' | 'qa' | 'general';
-export const PROJECT_DOCUMENT_CATEGORIES: ProjectDocumentCategory[] = [
-  'funcional',
-  'qa',
-  'general',
-];
-
-// tracker.project_documents: documentos de cada proyecto (sección Documentos), para admin,
-// analistas funcionales y QA. Los archivos viven en Firebase Storage sin URL pública: se bajan
-// por el backend.
+// tracker.project_documents: documentos de texto enriquecido de cada proyecto (sección
+// Documentos), para admin, analistas funcionales y QA. Se pueden compartir con un enlace
+// público: quien tiene el enlace ve el título y el contenido, nada más.
 @Entity({ name: 'project_documents', schema: 'tracker' })
 @Index('project_documents_project_idx', ['projectId'])
 export class ProjectDocumentEntity {
@@ -35,30 +20,15 @@ export class ProjectDocumentEntity {
   projectId: string;
 
   @Column({ type: 'text' })
-  kind: ProjectDocumentKind;
-
-  @Column({ type: 'text' })
   title: string;
 
-  @Column({ type: 'text', default: 'general' })
-  category: ProjectDocumentCategory;
+  /** HTML ya saneado. */
+  @Column({ name: 'content_html', type: 'text', default: '' })
+  contentHtml: string;
 
-  /** Solo en los de texto: HTML ya saneado. */
-  @Column({ name: 'content_html', type: 'text', nullable: true })
-  contentHtml: string | null;
-
-  /** Solo en los archivos: dónde está en Storage. No es público. */
-  @Column({ name: 'file_path', type: 'text', nullable: true })
-  filePath: string | null;
-
-  @Column({ name: 'file_name', type: 'text', nullable: true })
-  fileName: string | null;
-
-  @Column({ name: 'file_type', type: 'text', nullable: true })
-  fileType: string | null;
-
-  @Column({ name: 'file_size', type: 'integer', nullable: true })
-  fileSize: number | null;
+  /** Token del enlace público. Null: no está compartido. Nunca sale en la lista. */
+  @Column({ name: 'public_token', type: 'text', nullable: true, unique: true })
+  publicToken: string | null;
 
   /** uid de Firebase Auth de quien lo creó: puede borrarlo aunque no sea admin. */
   @Column({ name: 'created_by_uid', type: 'text' })
