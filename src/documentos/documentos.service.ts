@@ -435,7 +435,13 @@ export class DocumentosService {
     if (autor.email) {
       condiciones.push({ email: autor.email.toLowerCase(), canEdit: true });
     }
-    const compartidos = await this.accesos.find({ where: condiciones });
+    const compartidos = await this.accesos
+      .find({ where: condiciones })
+      .catch((e: unknown) => {
+        // Si todavía no se corrió la migración de los compartidos, la sección sigue andando.
+        if ((e as { code?: string })?.code === '42P01') return [];
+        throw e;
+      });
     return {
       proyectos,
       compartidos: new Set(compartidos.map((a) => a.documentId)),
