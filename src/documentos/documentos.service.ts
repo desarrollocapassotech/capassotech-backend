@@ -110,6 +110,8 @@ interface Visibilidad {
 
 /** Lo único que ve quien abre el enlace público. */
 export interface DocumentoPublico {
+  /** Para que alguien con sesión pueda abrirlo en el tracker; sin sesión no da acceso a nada. */
+  id: string;
   title: string;
   contentHtml: string;
   updatedAt: Date;
@@ -325,7 +327,7 @@ export class DocumentosService {
           mensaje,
           enlacePublico: `${this.urlFrontend()}/d/${d.publicToken}`,
           enlaceTracker: puedeEditar
-            ? `${this.urlFrontend()}/documentos/${d.id}`
+            ? `${this.urlFrontend()}/documentos/${d.id}?editar=1`
             : undefined,
         }),
       });
@@ -361,6 +363,7 @@ export class DocumentosService {
         'Este enlace no existe o se dejó de compartir.',
       );
     return {
+      id: d.id,
       title: d.title,
       contentHtml: d.contentHtml,
       updatedAt: d.updatedAt,
