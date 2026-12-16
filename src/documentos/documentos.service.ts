@@ -437,7 +437,7 @@ export class DocumentosService {
     }
     const compartidos = await this.accesos
       .find({ where: condiciones })
-      .catch((e: unknown) => {
+      .catch((e: unknown): ProjectDocumentShareEntity[] => {
         // Si todavía no se corrió la migración de los compartidos, la sección sigue andando.
         if ((e as { code?: string })?.code === '42P01') return [];
         throw e;
