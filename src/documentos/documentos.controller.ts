@@ -106,6 +106,12 @@ export class DocumentosController {
     return this.documentos.destinatarios(id, u);
   }
 
+  /** Quién lo editó y cuándo, de lo más nuevo a lo más viejo. */
+  @Get(':id/historial')
+  historial(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: Usuario) {
+    return this.documentos.historial(id, u);
+  }
+
   /** Con quién está compartido. */
   @Get(':id/accesos')
   accesos(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: Usuario) {
