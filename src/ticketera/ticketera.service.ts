@@ -54,7 +54,9 @@ import {
   interesados,
   nombreDeArchivo,
   numeroDeCodigo,
+  ponerMenciones,
   posicionValida,
+  separarMenciones,
   tipoDeAdjunto,
 } from './ticketera';
 import {
@@ -79,6 +81,12 @@ export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
  * abrirla al resto, volver a `[...ROLES_TODOS, ...ROLES_MIEMBROS]` (y ROLES_TICKETS en el front).
  */
 export const ROLES_HABILITADOS: UserRole[] = [UserRole.ADMIN];
+
+/**
+ * Avisos por mail (asignación, comentario y cambio de estado). Apagados por ahora (pedido de
+ * Elías, 17/12/2026: más adelante se van a hacer); para prenderlos, pasar a true.
+ */
+export const AVISOS_POR_MAIL = false;
 
 export interface Autor {
   uid: string;
@@ -291,7 +299,7 @@ export class TicketeraService {
     await this.tickets.insert(t);
     const guardado = await this.cargar(t.id, a);
     if (guardado.assigneeId && guardado.assigneeId !== a.colaboradorId) {
-      this.enSegundoPlano(this.avisarAsignacion(guardado, a));
+      this.avisar(() => this.avisarAsignacion(guardado, a));
     }
     return this.armarDetalle(guardado, a);
   }
@@ -357,10 +365,10 @@ export class TicketeraService {
       guardado.assigneeId !== antes.assigneeId &&
       guardado.assigneeId !== a.colaboradorId
     ) {
-      this.enSegundoPlano(this.avisarAsignacion(guardado, a));
+      this.avisar(() => this.avisarAsignacion(guardado, a));
     }
     if (guardado.status !== antes.status) {
-      this.enSegundoPlano(this.avisarCambioDeEstado(guardado, antes.status, a));
+      this.avisar(() => this.avisarCambioDeEstado(guardado, antes.status, a));
     }
     return this.armarDetalle(guardado, a);
   }
@@ -392,11 +400,11 @@ export class TicketeraService {
     const c = new ProjectTicketCommentEntity();
     c.id = randomUUID();
     c.ticketId = t.id;
-    c.bodyHtml = this.comentarioValido(body.bodyHtml);
+    c.bodyHtml = await this.comentarioValido(body.bodyHtml);
     c.authorUid = a.uid;
     c.authorName = a.nombre;
     const guardado = await this.comentarios.save(c);
-    this.enSegundoPlano(this.avisarComentario(t, guardado, a));
+    this.avisar(() => this.avisarComentario(t, guardado, a));
     return this.comentario(guardado, a);
   }
 
@@ -415,7 +423,7 @@ export class TicketeraService {
     if (!c) throw new NotFoundException('Comentario no encontrado.');
     if (c.authorUid !== a.uid)
       throw new ForbiddenException('Solo quien lo escribió lo puede editar.');
-    c.bodyHtml = this.comentarioValido(body.bodyHtml);
+    c.bodyHtml = await this.comentarioValido(body.bodyHtml);
     return this.comentario(await this.comentarios.save(c), a);
   }
 
@@ -619,13 +627,30 @@ export class TicketeraService {
     return r.html;
   }
 
-  private comentarioValido(valor: unknown) {
+  /**
+   * HTML del comentario, saneado. Las menciones (@persona) quedan con el nombre que tiene la
+   * persona en la base. Todavía no avisan por mail.
+   */
+  private async comentarioValido(valor: unknown) {
     if (typeof valor !== 'string')
       throw new BadRequestException('Escribí el comentario.');
     if (valor.length > TAMANIO_MAXIMO_COMENTARIO * 2) {
       throw new BadRequestException('El comentario es demasiado largo.');
     }
-    const html = sanearHtml(valor);
+    const separado = separarMenciones(valor);
+    const ids = [...new Set(separado.menciones.map((m) => m.id))];
+    const personas = ids.length
+      ? await this.colaboradores.find({
+          where: { id: In(ids) },
+          select: { id: true, name: true },
+        })
+      : [];
+    const html = ponerMenciones(
+      sanearHtml(separado.html),
+      separado.marca,
+      separado.menciones,
+      new Map(personas.map((p) => [p.id, p.name])),
+    );
     if (!textoPlano(html) && !html.includes('<img')) {
       throw new BadRequestException('Escribí el comentario.');
     }
@@ -849,6 +874,11 @@ export class TicketeraService {
   }
 
   // ---------- Avisos por mail ----------
+
+  /** Manda un aviso en segundo plano, si los avisos por mail están prendidos. */
+  private avisar(aviso: () => Promise<unknown>) {
+    if (AVISOS_POR_MAIL) this.enSegundoPlano(aviso());
+  }
 
   private enSegundoPlano(p: Promise<unknown>) {
     p.catch((e: unknown) =>

@@ -1,3 +1,5 @@
+import { randomBytes } from 'crypto';
+import sanitizeHtml from 'sanitize-html';
 import type {
   EstadoTicket,
   PrioridadTicket,
@@ -145,4 +147,74 @@ export function interesados(
     if (id && id !== quienHizo) vistos.add(id);
   }
   return [...vistos];
+}
+
+// ---------- Menciones (@persona) en comentarios ----------
+
+export interface Mencion {
+  id: string;
+  /** Lo que escribió el editor; solo se usa si la persona ya no existe. */
+  label: string;
+}
+
+const ID_MENCION = /^[A-Za-z0-9_-]{1,64}$/;
+
+const escapar = (texto: string) =>
+  texto
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+/**
+ * El saneado de Documentos no deja pasar las menciones del editor (<span data-type="mention">).
+ * Antes de sanear se cambian por una marca de texto al azar, que el saneado conserva, y después
+ * {@link ponerMenciones} las vuelve a armar con el nombre que tiene la persona en la base.
+ */
+export function separarMenciones(html: string): {
+  html: string;
+  marca: string;
+  menciones: Mencion[];
+} {
+  const marca = `MENCION${randomBytes(6).toString('hex')}`;
+  const menciones: Mencion[] = [];
+  const conMarcas = sanitizeHtml(html, {
+    allowedTags: false,
+    allowedAttributes: false,
+    allowVulnerableTags: true,
+    transformTags: {
+      span: (tagName, attribs) => {
+        const id = attribs['data-id'];
+        if (attribs['data-type'] !== 'mention' || !id || !ID_MENCION.test(id)) {
+          return { tagName, attribs };
+        }
+        menciones.push({
+          id,
+          label: (attribs['data-label'] ?? '').slice(0, 100),
+        });
+        return {
+          tagName: 'span',
+          attribs: {},
+          text: `${marca}_${menciones.length - 1}_`,
+        };
+      },
+    },
+  });
+  return { html: conMarcas, marca, menciones };
+}
+
+/** Vuelve a poner las menciones en el HTML ya saneado. */
+export function ponerMenciones(
+  html: string,
+  marca: string,
+  menciones: Mencion[],
+  nombres: Map<string, string>,
+): string {
+  return html.replace(new RegExp(`${marca}_(\\d+)_`, 'g'), (_, i: string) => {
+    const m = menciones[Number(i)];
+    if (!m) return '';
+    const nombre = nombres.get(m.id);
+    if (!nombre) return m.label ? escapar(`@${m.label}`) : '';
+    return `<span data-type="mention" data-id="${escapar(m.id)}">@${escapar(nombre)}</span>`;
+  });
 }
