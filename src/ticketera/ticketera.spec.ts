@@ -1,0 +1,121 @@
+import {
+  codigoDe,
+  contentDisposition,
+  esEstado,
+  esPrioridad,
+  extensionDe,
+  fechaValida,
+  interesados,
+  nombreDeArchivo,
+  numeroDeCodigo,
+  posicionValida,
+  tipoDeAdjunto,
+} from './ticketera';
+import {
+  correoDeAsignacion,
+  correoDeCambioDeEstado,
+  correoDeComentario,
+  textoPlano,
+} from './ticketera.templates';
+
+describe('ticketera: reglas', () => {
+  it('arma y lee el código del ticket', () => {
+    expect(codigoDe(12)).toBe('TK-12');
+    expect(numeroDeCodigo('TK-12')).toBe(12);
+    expect(numeroDeCodigo(' tk-7 ')).toBe(7);
+    expect(numeroDeCodigo('TK-0')).toBeNull();
+    expect(numeroDeCodigo('ABC-12')).toBeNull();
+    expect(numeroDeCodigo('TK-')).toBeNull();
+    expect(numeroDeCodigo(12)).toBeNull();
+  });
+
+  it('acepta solo los estados y prioridades fijos', () => {
+    expect(esEstado('en_revision')).toBe(true);
+    expect(esEstado('cerrado')).toBe(false);
+    expect(esPrioridad('urgente')).toBe(true);
+    expect(esPrioridad('critica')).toBe(false);
+  });
+
+  it('valida la fecha límite', () => {
+    expect(fechaValida(undefined)).toBeUndefined();
+    expect(fechaValida(null)).toEqual({ fecha: null });
+    expect(fechaValida('')).toEqual({ fecha: null });
+    expect(fechaValida('2026-12-31')).toEqual({ fecha: '2026-12-31' });
+    expect(fechaValida('2026-02-30')).toEqual({ error: 'La fecha no existe.' });
+    expect(fechaValida('31/12/2026')).toHaveProperty('error');
+  });
+
+  it('valida la posición en la columna', () => {
+    expect(posicionValida(1.5)).toBe(1.5);
+    expect(posicionValida(-3)).toBe(-3);
+    expect(posicionValida(Number.NaN)).toBeNull();
+    expect(posicionValida('2')).toBeNull();
+  });
+
+  it('limpia el nombre y elige el tipo del adjunto', () => {
+    expect(extensionDe('Informe.PDF')).toBe('pdf');
+    expect(extensionDe('sin-extension')).toBe('');
+    expect(tipoDeAdjunto('foto.jpeg')).toBe('image/jpeg');
+    // Lo desconocido (incluido HTML) baja como binario, nunca se interpreta.
+    expect(tipoDeAdjunto('pagina.html')).toBe('application/octet-stream');
+    expect(nombreDeArchivo('../../etc/passwd')).toBe('.._.._etc_passwd');
+    expect(nombreDeArchivo('a"b\n.txt')).toBe('ab.txt');
+    expect(nombreDeArchivo('   ')).toBe('archivo');
+  });
+
+  it('arma un Content-Disposition seguro con acentos', () => {
+    const h = contentDisposition('Presupuesto año (1).pdf');
+    expect(h).toContain('attachment;');
+    expect(h).toContain('filename="Presupuesto a_o (1).pdf"');
+    expect(h).toContain(
+      "filename*=UTF-8''Presupuesto%20a%C3%B1o%20%281%29.pdf",
+    );
+  });
+
+  it('avisa sin repetir y sin quien hizo el cambio', () => {
+    expect(interesados(['a', 'b', 'a', null], 'b')).toEqual(['a']);
+    expect(interesados([null, undefined], null)).toEqual([]);
+  });
+});
+
+describe('ticketera: mails', () => {
+  const d = {
+    codigo: 'TK-3',
+    titulo: 'Arreglar <login>',
+    proyecto: 'Vialto',
+    enlace: 'https://tracker.capasso.tech/tickets/x',
+  };
+
+  it('escapa el título y lleva el enlace', () => {
+    const html = correoDeAsignacion({
+      ...d,
+      quien: 'Ana',
+      estado: 'Por hacer',
+      prioridad: 'Alta',
+      vence: '31/12/2026',
+    });
+    expect(html).toContain('TK-3 · Arreglar &lt;login&gt;');
+    expect(html).toContain('Ana te asignó este ticket.');
+    expect(html).toContain('31/12/2026');
+    expect(html).toContain('https://tracker.capasso.tech/tickets/x');
+  });
+
+  it('comentario y cambio de estado', () => {
+    expect(
+      correoDeComentario({ ...d, quien: 'Ana', texto: 'Listo <b>' }),
+    ).toContain('Listo &lt;b&gt;');
+    expect(
+      correoDeCambioDeEstado({
+        ...d,
+        quien: 'Ana',
+        antes: 'En curso',
+        ahora: 'Hecho',
+      }),
+    ).toContain('de En curso a Hecho');
+  });
+
+  it('pasa el comentario a texto plano', () => {
+    expect(textoPlano('<p>Hola</p><p>a &amp; b</p>')).toBe('Hola\na & b');
+    expect(textoPlano('<p>' + 'x'.repeat(700) + '</p>', 10)).toHaveLength(10);
+  });
+});
