@@ -1,0 +1,131 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+
+// Ticketera interna (sección Tickets del tracker): tareas de cada proyecto con estado,
+// prioridad y responsable, al estilo Jira. No confundir con tracker.tickets, que es la mesa de
+// soporte para clientes (módulo tickets/).
+
+export type EstadoTicket = 'por_hacer' | 'en_curso' | 'en_revision' | 'hecho';
+export type PrioridadTicket = 'baja' | 'media' | 'alta' | 'urgente';
+
+// tracker.project_tickets
+@Entity({ name: 'project_tickets', schema: 'tracker' })
+@Index('project_tickets_project_idx', ['projectId'])
+@Index('project_tickets_assignee_idx', ['assigneeId'])
+export class ProjectTicketEntity {
+  @PrimaryColumn({ type: 'text' })
+  id: string;
+
+  /** Número correlativo global: el código del ticket es TK-<numero>. Lo pone la base. */
+  @Column({ type: 'int', insert: false, update: false })
+  numero: number;
+
+  @Column({ name: 'project_id', type: 'text' })
+  projectId: string;
+
+  @Column({ type: 'text' })
+  title: string;
+
+  /** HTML ya saneado (mismo editor y mismas reglas que Documentos). */
+  @Column({ name: 'description_html', type: 'text', default: '' })
+  descriptionHtml: string;
+
+  @Column({ type: 'text', default: 'por_hacer' })
+  status: EstadoTicket;
+
+  @Column({ type: 'text', default: 'media' })
+  priority: PrioridadTicket;
+
+  /** Colaborador responsable. Null: sin asignar. */
+  @Column({ name: 'assignee_id', type: 'text', nullable: true })
+  assigneeId: string | null;
+
+  /** Fecha límite (día calendario). */
+  @Column({ name: 'due_date', type: 'date', nullable: true })
+  dueDate: string | null;
+
+  /** Orden dentro de su columna del tablero (menor = más arriba). */
+  @Column({ type: 'double precision', default: 0 })
+  position: number;
+
+  @Column({ name: 'created_by_uid', type: 'text' })
+  createdByUid: string;
+
+  @Column({ name: 'created_by_name', type: 'text' })
+  createdByName: string;
+
+  @Column({ name: 'updated_by_name', type: 'text', nullable: true })
+  updatedByName: string | null;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+}
+
+// tracker.project_ticket_comments
+@Entity({ name: 'project_ticket_comments', schema: 'tracker' })
+@Index('project_ticket_comments_ticket_idx', ['ticketId'])
+export class ProjectTicketCommentEntity {
+  @PrimaryColumn({ type: 'text' })
+  id: string;
+
+  @Column({ name: 'ticket_id', type: 'text' })
+  ticketId: string;
+
+  /** HTML ya saneado. */
+  @Column({ name: 'body_html', type: 'text' })
+  bodyHtml: string;
+
+  @Column({ name: 'author_uid', type: 'text' })
+  authorUid: string;
+
+  @Column({ name: 'author_name', type: 'text' })
+  authorName: string;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+}
+
+// tracker.project_ticket_attachments: el archivo está en Firebase Storage sin enlace público;
+// se baja a través del backend.
+@Entity({ name: 'project_ticket_attachments', schema: 'tracker' })
+@Index('project_ticket_attachments_ticket_idx', ['ticketId'])
+export class ProjectTicketAttachmentEntity {
+  @PrimaryColumn({ type: 'text' })
+  id: string;
+
+  @Column({ name: 'ticket_id', type: 'text' })
+  ticketId: string;
+
+  @Column({ name: 'storage_path', type: 'text' })
+  storagePath: string;
+
+  @Column({ name: 'file_name', type: 'text' })
+  fileName: string;
+
+  @Column({ name: 'content_type', type: 'text' })
+  contentType: string;
+
+  @Column({ name: 'size_bytes', type: 'int' })
+  sizeBytes: number;
+
+  @Column({ name: 'uploaded_by_uid', type: 'text' })
+  uploadedByUid: string;
+
+  @Column({ name: 'uploaded_by_name', type: 'text' })
+  uploadedByName: string;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+}

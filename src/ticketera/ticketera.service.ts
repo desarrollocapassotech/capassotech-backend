@@ -1,0 +1,935 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
+import { randomUUID } from 'crypto';
+import type { App } from 'firebase-admin/app';
+import { getStorage } from 'firebase-admin/storage';
+import { In, Repository } from 'typeorm';
+import { AuthService } from '../auth/auth.service';
+import { FIREBASE_ADMIN } from '../auth/firebase-admin.provider';
+import {
+  enviarAUnoPorUno,
+  mailsPorColaborador,
+} from '../common/collaborator-emails';
+import { ResendService } from '../common/resend.service';
+import {
+  CollaboratorEntity,
+  ProjectCollaboratorEntity,
+  ProjectEntity,
+  ProjectTicketAttachmentEntity,
+  ProjectTicketCommentEntity,
+  ProjectTicketEntity,
+  UserRole,
+  type EstadoTicket,
+  type PrioridadTicket,
+} from '../database/entities';
+import {
+  CARPETA_IMAGENES,
+  TAMANIO_MAXIMO_IMAGEN,
+  contenidoValido,
+  sanearHtml,
+  tipoDeImagen,
+  tituloValido,
+} from '../documentos/documentos';
+import {
+  CARPETA_ADJUNTOS,
+  NOMBRE_ESTADO,
+  NOMBRE_PRIORIDAD,
+  TAMANIO_MAXIMO_ADJUNTO,
+  TAMANIO_MAXIMO_COMENTARIO,
+  codigoDe,
+  esEstado,
+  esPrioridad,
+  extensionDe,
+  fechaValida,
+  interesados,
+  nombreDeArchivo,
+  numeroDeCodigo,
+  posicionValida,
+  tipoDeAdjunto,
+} from './ticketera';
+import {
+  correoDeAsignacion,
+  correoDeCambioDeEstado,
+  correoDeComentario,
+  textoPlano,
+  type DatosAviso,
+} from './ticketera.templates';
+
+/** Ven y trabajan los tickets de todos los proyectos. */
+export const ROLES_TODOS = [
+  UserRole.ADMIN,
+  UserRole.ANALISTA_FUNCIONAL,
+  UserRole.QA_TESTER,
+];
+/** Ven y trabajan los tickets de los proyectos donde están asignados. */
+export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
+
+export interface Autor {
+  uid: string;
+  email: string;
+}
+
+export interface DatosTicket {
+  projectId?: unknown;
+  title?: unknown;
+  descriptionHtml?: unknown;
+  status?: unknown;
+  priority?: unknown;
+  assigneeId?: unknown;
+  dueDate?: unknown;
+  position?: unknown;
+}
+
+export interface ResumenTicket {
+  id: string;
+  codigo: string;
+  numero: number;
+  projectId: string;
+  title: string;
+  status: EstadoTicket;
+  priority: PrioridadTicket;
+  assigneeId: string | null;
+  assigneeName: string | null;
+  dueDate: string | null;
+  position: number;
+  createdByName: string;
+  updatedByName: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  /** Horas cargadas con el código del ticket en su proyecto. */
+  horas: number;
+  comentarios: number;
+  adjuntos: number;
+}
+
+export interface Comentario {
+  id: string;
+  bodyHtml: string;
+  authorName: string;
+  createdAt: Date;
+  updatedAt: Date;
+  editado: boolean;
+  puedeEditar: boolean;
+  puedeEliminar: boolean;
+}
+
+export interface Adjunto {
+  id: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedByName: string;
+  createdAt: Date;
+  puedeEliminar: boolean;
+}
+
+export interface DetalleTicket extends ResumenTicket {
+  descriptionHtml: string;
+  puedeEliminar: boolean;
+  comentariosLista: Comentario[];
+  adjuntosLista: Adjunto[];
+  horasPorPersona: Array<{ nombre: string; horas: number }>;
+}
+
+export interface Asignable {
+  id: string;
+  nombre: string;
+  /** Está asignado al proyecto (aparece primero). */
+  enProyecto: boolean;
+}
+
+interface Acceso {
+  uid: string;
+  nombre: string;
+  esAdmin: boolean;
+  colaboradorId: string | null;
+  /** null: todos los proyectos. */
+  proyectos: Set<string> | null;
+}
+
+@Injectable()
+export class TicketeraService {
+  private readonly logger = new Logger(TicketeraService.name);
+
+  constructor(
+    @InjectRepository(ProjectTicketEntity)
+    private readonly tickets: Repository<ProjectTicketEntity>,
+    @InjectRepository(ProjectTicketCommentEntity)
+    private readonly comentarios: Repository<ProjectTicketCommentEntity>,
+    @InjectRepository(ProjectTicketAttachmentEntity)
+    private readonly adjuntos: Repository<ProjectTicketAttachmentEntity>,
+    @InjectRepository(ProjectEntity)
+    private readonly proyectos: Repository<ProjectEntity>,
+    @InjectRepository(CollaboratorEntity)
+    private readonly colaboradores: Repository<CollaboratorEntity>,
+    @InjectRepository(ProjectCollaboratorEntity)
+    private readonly asignaciones: Repository<ProjectCollaboratorEntity>,
+    private readonly auth: AuthService,
+    private readonly correo: ResendService,
+    private readonly config: ConfigService,
+    @Inject(FIREBASE_ADMIN) private readonly firebaseApp: App,
+  ) {}
+
+  // ---------- Lectura ----------
+
+  /** Proyectos donde puede trabajar con tickets (null: todos). */
+  async misProyectos(autor: Autor): Promise<{ todos: boolean; ids: string[] }> {
+    const a = await this.acceso(autor);
+    return {
+      todos: a.proyectos === null,
+      ids: a.proyectos ? [...a.proyectos] : [],
+    };
+  }
+
+  async listar(autor: Autor, projectId?: string): Promise<ResumenTicket[]> {
+    const a = await this.acceso(autor);
+    let where: Record<string, unknown> = {};
+    if (projectId) {
+      if (a.proyectos && !a.proyectos.has(projectId)) return [];
+      where = { projectId };
+    } else if (a.proyectos) {
+      if (a.proyectos.size === 0) return [];
+      where = { projectId: In([...a.proyectos]) };
+    }
+    const lista = await this.tickets.find({
+      where,
+      order: { position: 'ASC', numero: 'DESC' },
+    });
+    return this.resumenes(lista);
+  }
+
+  async detalle(id: string, autor: Autor): Promise<DetalleTicket> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    return this.armarDetalle(t, a);
+  }
+
+  /** Para Registrar horas: con el código (TK-12) completa proyecto y título. */
+  async porCodigo(codigo: string, autor: Autor) {
+    const numero = numeroDeCodigo(codigo);
+    if (!numero) throw new NotFoundException('Ticket no encontrado.');
+    const a = await this.acceso(autor);
+    const t = await this.tickets.findOneBy({ numero });
+    if (!t || !this.puedeVer(a, t.projectId)) {
+      throw new NotFoundException('Ticket no encontrado.');
+    }
+    return {
+      id: t.id,
+      codigo: codigoDe(t.numero),
+      projectId: t.projectId,
+      title: t.title,
+    };
+  }
+
+  /** A quién se le puede asignar un ticket de ese proyecto: colaboradores activos. */
+  async asignables(projectId: string, autor: Autor): Promise<Asignable[]> {
+    const a = await this.acceso(autor);
+    if (!projectId || !this.puedeVer(a, projectId)) {
+      throw new ForbiddenException('No trabajás en ese proyecto.');
+    }
+    const [activos, delProyecto] = await Promise.all([
+      this.colaboradores.find({
+        where: { active: true },
+        select: { id: true, name: true },
+      }),
+      this.asignaciones.find({ where: { projectId } }),
+    ]);
+    const enProyecto = new Set(delProyecto.map((x) => x.collaboratorId));
+    return activos
+      .map((c) => ({
+        id: c.id,
+        nombre: c.name,
+        enProyecto: enProyecto.has(c.id),
+      }))
+      .sort(
+        (x, y) =>
+          Number(y.enProyecto) - Number(x.enProyecto) ||
+          x.nombre.localeCompare(y.nombre, 'es', { sensitivity: 'base' }),
+      );
+  }
+
+  // ---------- Escritura ----------
+
+  async crear(datos: DatosTicket, autor: Autor): Promise<DetalleTicket> {
+    const a = await this.acceso(autor);
+    const projectId = await this.proyectoValido(datos.projectId, a);
+    const title = this.titulo(datos.title);
+    const t = new ProjectTicketEntity();
+    t.id = randomUUID();
+    t.projectId = projectId;
+    t.title = title;
+    t.descriptionHtml = this.descripcion(datos.descriptionHtml);
+    t.status =
+      datos.status === undefined ? 'por_hacer' : this.estado(datos.status);
+    t.priority =
+      datos.priority === undefined ? 'media' : this.prioridad(datos.priority);
+    t.assigneeId = await this.responsable(datos.assigneeId ?? null);
+    t.dueDate = this.fecha(datos.dueDate) ?? null;
+    t.position = await this.alFinal(t.status);
+    t.createdByUid = a.uid;
+    t.createdByName = a.nombre;
+    t.updatedByName = null;
+    await this.tickets.insert(t);
+    const guardado = await this.cargar(t.id, a);
+    if (guardado.assigneeId && guardado.assigneeId !== a.colaboradorId) {
+      this.enSegundoPlano(this.avisarAsignacion(guardado, a));
+    }
+    return this.armarDetalle(guardado, a);
+  }
+
+  async editar(
+    id: string,
+    datos: DatosTicket,
+    autor: Autor,
+  ): Promise<DetalleTicket> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const antes = { status: t.status, assigneeId: t.assigneeId };
+    let cambio = false;
+
+    if (datos.projectId !== undefined && datos.projectId !== t.projectId) {
+      t.projectId = await this.proyectoValido(datos.projectId, a);
+      cambio = true;
+    }
+    if (datos.title !== undefined) {
+      t.title = this.titulo(datos.title);
+      cambio = true;
+    }
+    if (datos.descriptionHtml !== undefined) {
+      t.descriptionHtml = this.descripcion(datos.descriptionHtml);
+      cambio = true;
+    }
+    if (datos.priority !== undefined) {
+      t.priority = this.prioridad(datos.priority);
+      cambio = true;
+    }
+    if (datos.assigneeId !== undefined) {
+      t.assigneeId = await this.responsable(datos.assigneeId);
+      cambio = true;
+    }
+    const fecha = this.fecha(datos.dueDate);
+    if (fecha !== undefined) {
+      t.dueDate = fecha;
+      cambio = true;
+    }
+    if (datos.status !== undefined) {
+      t.status = this.estado(datos.status);
+      cambio = true;
+    }
+    if (datos.position !== undefined) {
+      const posicion = posicionValida(datos.position);
+      if (posicion === null)
+        throw new BadRequestException('La posición no es válida.');
+      t.position = posicion;
+    } else if (t.status !== antes.status) {
+      // Pasó a otra columna sin decir dónde: va al final.
+      t.position = await this.alFinal(t.status);
+    }
+    if (cambio) t.updatedByName = a.nombre;
+    await this.tickets.save(t);
+    const guardado = await this.cargar(id, a);
+
+    if (
+      guardado.assigneeId &&
+      guardado.assigneeId !== antes.assigneeId &&
+      guardado.assigneeId !== a.colaboradorId
+    ) {
+      this.enSegundoPlano(this.avisarAsignacion(guardado, a));
+    }
+    if (guardado.status !== antes.status) {
+      this.enSegundoPlano(this.avisarCambioDeEstado(guardado, antes.status, a));
+    }
+    return this.armarDetalle(guardado, a);
+  }
+
+  async eliminar(id: string, autor: Autor): Promise<void> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    if (!this.puedeEliminar(t, a)) {
+      throw new ForbiddenException(
+        'Solo un admin o quien creó el ticket lo puede borrar.',
+      );
+    }
+    const archivos = await this.adjuntos.find({ where: { ticketId: t.id } });
+    await this.tickets.delete({ id: t.id });
+    for (const archivo of archivos) {
+      this.enSegundoPlano(this.borrarArchivo(archivo.storagePath));
+    }
+  }
+
+  // ---------- Comentarios ----------
+
+  async comentar(
+    id: string,
+    body: { bodyHtml?: unknown },
+    autor: Autor,
+  ): Promise<Comentario> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const c = new ProjectTicketCommentEntity();
+    c.id = randomUUID();
+    c.ticketId = t.id;
+    c.bodyHtml = this.comentarioValido(body.bodyHtml);
+    c.authorUid = a.uid;
+    c.authorName = a.nombre;
+    const guardado = await this.comentarios.save(c);
+    this.enSegundoPlano(this.avisarComentario(t, guardado, a));
+    return this.comentario(guardado, a);
+  }
+
+  async editarComentario(
+    id: string,
+    comentarioId: string,
+    body: { bodyHtml?: unknown },
+    autor: Autor,
+  ): Promise<Comentario> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const c = await this.comentarios.findOneBy({
+      id: comentarioId,
+      ticketId: t.id,
+    });
+    if (!c) throw new NotFoundException('Comentario no encontrado.');
+    if (c.authorUid !== a.uid)
+      throw new ForbiddenException('Solo quien lo escribió lo puede editar.');
+    c.bodyHtml = this.comentarioValido(body.bodyHtml);
+    return this.comentario(await this.comentarios.save(c), a);
+  }
+
+  async borrarComentario(
+    id: string,
+    comentarioId: string,
+    autor: Autor,
+  ): Promise<void> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const c = await this.comentarios.findOneBy({
+      id: comentarioId,
+      ticketId: t.id,
+    });
+    if (!c) throw new NotFoundException('Comentario no encontrado.');
+    if (c.authorUid !== a.uid && !a.esAdmin) {
+      throw new ForbiddenException(
+        'Solo quien lo escribió o un admin lo puede borrar.',
+      );
+    }
+    await this.comentarios.delete({ id: c.id });
+  }
+
+  // ---------- Adjuntos ----------
+
+  async adjuntar(
+    id: string,
+    archivo: { buffer: Buffer; size: number; originalname: string } | undefined,
+    autor: Autor,
+  ): Promise<Adjunto> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    if (!archivo?.buffer?.length)
+      throw new BadRequestException('Falta el archivo.');
+    if (archivo.size > TAMANIO_MAXIMO_ADJUNTO) {
+      throw new BadRequestException('El archivo no puede pesar más de 10 MB.');
+    }
+    // multer entrega el nombre en latin1.
+    const nombre = nombreDeArchivo(
+      Buffer.from(archivo.originalname ?? '', 'latin1').toString('utf8'),
+    );
+    const extension = extensionDe(nombre);
+    const tipo = tipoDeAdjunto(nombre);
+    const path = `${CARPETA_ADJUNTOS}/${t.id}/${randomUUID()}${extension ? `.${extension}` : ''}`;
+    // Sin token de descarga: el archivo no tiene URL pública, baja por el backend.
+    await getStorage(this.firebaseApp)
+      .bucket()
+      .file(path)
+      .save(archivo.buffer, { contentType: tipo });
+    const adj = new ProjectTicketAttachmentEntity();
+    adj.id = randomUUID();
+    adj.ticketId = t.id;
+    adj.storagePath = path;
+    adj.fileName = nombre;
+    adj.contentType = tipo;
+    adj.sizeBytes = archivo.size;
+    adj.uploadedByUid = a.uid;
+    adj.uploadedByName = a.nombre;
+    const guardado = await this.adjuntos.save(adj);
+    return this.adjunto(guardado, t, a);
+  }
+
+  async archivo(id: string, adjuntoId: string, autor: Autor) {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const adj = await this.adjuntos.findOneBy({
+      id: adjuntoId,
+      ticketId: t.id,
+    });
+    if (!adj) throw new NotFoundException('Adjunto no encontrado.');
+    const [buffer] = await getStorage(this.firebaseApp)
+      .bucket()
+      .file(adj.storagePath)
+      .download();
+    return { buffer, nombre: adj.fileName, tipo: adj.contentType };
+  }
+
+  async borrarAdjunto(
+    id: string,
+    adjuntoId: string,
+    autor: Autor,
+  ): Promise<void> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const adj = await this.adjuntos.findOneBy({
+      id: adjuntoId,
+      ticketId: t.id,
+    });
+    if (!adj) throw new NotFoundException('Adjunto no encontrado.');
+    if (!this.puedeBorrarAdjunto(adj, a)) {
+      throw new ForbiddenException(
+        'Solo quien lo subió o un admin lo puede borrar.',
+      );
+    }
+    await this.adjuntos.delete({ id: adj.id });
+    this.enSegundoPlano(this.borrarArchivo(adj.storagePath));
+  }
+
+  /** Imagen para la descripción o un comentario: misma carpeta y reglas que Documentos. */
+  async subirImagen(
+    archivo: { buffer: Buffer; size: number } | undefined,
+    autor: Autor,
+  ): Promise<{ url: string }> {
+    await this.acceso(autor);
+    if (!archivo?.buffer?.length)
+      throw new BadRequestException('Falta la imagen.');
+    if (archivo.size > TAMANIO_MAXIMO_IMAGEN) {
+      throw new BadRequestException('La imagen no puede pesar más de 5 MB.');
+    }
+    const tipo = tipoDeImagen(archivo.buffer);
+    if (!tipo)
+      throw new BadRequestException(
+        'La imagen tiene que ser PNG, JPG, GIF o WebP.',
+      );
+    const url = await this.auth.uploadProfileImage(
+      archivo.buffer,
+      tipo.mime,
+      `${CARPETA_IMAGENES}/${randomUUID()}.${tipo.extension}`,
+    );
+    return { url };
+  }
+
+  // ---------- Permisos ----------
+
+  private async acceso(autor: Autor): Promise<Acceso> {
+    const perfil = await this.auth.getProfile(autor.uid, autor.email);
+    const roles = perfil.roles;
+    const colaborador = await this.colaboradores.findOneBy({
+      userId: autor.uid,
+    });
+    const nombre = colaborador?.name || perfil.name || autor.email || 'Alguien';
+    const base = {
+      uid: autor.uid,
+      nombre,
+      esAdmin: roles.includes(UserRole.ADMIN),
+      colaboradorId: colaborador?.id ?? null,
+    };
+    if (roles.some((r) => ROLES_TODOS.includes(r)))
+      return { ...base, proyectos: null };
+    if (!roles.some((r) => ROLES_MIEMBROS.includes(r))) {
+      throw new ForbiddenException('No tenés acceso a los tickets.');
+    }
+    const proyectos = new Set<string>();
+    if (colaborador) {
+      const asignaciones = await this.asignaciones.find({
+        where: { collaboratorId: colaborador.id },
+      });
+      asignaciones.forEach((x) => proyectos.add(x.projectId));
+    }
+    return { ...base, proyectos };
+  }
+
+  private puedeVer(a: Acceso, projectId: string) {
+    return a.proyectos === null || a.proyectos.has(projectId);
+  }
+
+  private puedeEliminar(t: ProjectTicketEntity, a: Acceso) {
+    return a.esAdmin || t.createdByUid === a.uid;
+  }
+
+  private puedeBorrarAdjunto(adj: ProjectTicketAttachmentEntity, a: Acceso) {
+    return a.esAdmin || adj.uploadedByUid === a.uid;
+  }
+
+  private async cargar(id: string, a: Acceso): Promise<ProjectTicketEntity> {
+    const t = await this.tickets.findOneBy({ id });
+    // Si no lo puede ver, para él no existe.
+    if (!t || !this.puedeVer(a, t.projectId))
+      throw new NotFoundException('Ticket no encontrado.');
+    return t;
+  }
+
+  // ---------- Validaciones ----------
+
+  private async proyectoValido(valor: unknown, a: Acceso): Promise<string> {
+    if (typeof valor !== 'string' || !valor)
+      throw new BadRequestException('Elegí el proyecto.');
+    const p = await this.proyectos.findOneBy({ id: valor });
+    if (!p) throw new BadRequestException('El proyecto no existe.');
+    if (!this.puedeVer(a, p.id))
+      throw new ForbiddenException('No trabajás en ese proyecto.');
+    return p.id;
+  }
+
+  private titulo(valor: unknown) {
+    const t = tituloValido(valor);
+    if (!t)
+      throw new BadRequestException(
+        'El título es obligatorio (hasta 200 caracteres).',
+      );
+    return t;
+  }
+
+  private descripcion(valor: unknown) {
+    const r = contenidoValido(valor);
+    if ('error' in r)
+      throw new BadRequestException(r.error.replace('documento', 'ticket'));
+    return r.html;
+  }
+
+  private comentarioValido(valor: unknown) {
+    if (typeof valor !== 'string')
+      throw new BadRequestException('Escribí el comentario.');
+    if (valor.length > TAMANIO_MAXIMO_COMENTARIO * 2) {
+      throw new BadRequestException('El comentario es demasiado largo.');
+    }
+    const html = sanearHtml(valor);
+    if (!textoPlano(html) && !html.includes('<img')) {
+      throw new BadRequestException('Escribí el comentario.');
+    }
+    if (html.length > TAMANIO_MAXIMO_COMENTARIO) {
+      throw new BadRequestException('El comentario es demasiado largo.');
+    }
+    return html;
+  }
+
+  private estado(valor: unknown): EstadoTicket {
+    if (!esEstado(valor))
+      throw new BadRequestException('El estado no es válido.');
+    return valor;
+  }
+
+  private prioridad(valor: unknown): PrioridadTicket {
+    if (!esPrioridad(valor))
+      throw new BadRequestException('La prioridad no es válida.');
+    return valor;
+  }
+
+  private fecha(valor: unknown): string | null | undefined {
+    const r = fechaValida(valor);
+    if (r === undefined) return undefined;
+    if ('error' in r) throw new BadRequestException(r.error);
+    return r.fecha;
+  }
+
+  private async responsable(valor: unknown): Promise<string | null> {
+    if (valor === null || valor === '') return null;
+    if (typeof valor !== 'string')
+      throw new BadRequestException('El responsable no es válido.');
+    const c = await this.colaboradores.findOneBy({ id: valor });
+    if (!c) throw new BadRequestException('El responsable no existe.');
+    return c.id;
+  }
+
+  private async alFinal(status: EstadoTicket): Promise<number> {
+    const raw = await this.tickets
+      .createQueryBuilder('t')
+      .select('MAX(t.position)', 'max')
+      .where('t.status = :status', { status })
+      .getRawOne<{ max: number | string | null }>();
+    const max = raw?.max == null ? null : Number(raw.max);
+    return max === null || !Number.isFinite(max) ? 0 : Math.floor(max) + 1;
+  }
+
+  // ---------- Armado de respuestas ----------
+
+  private async resumenes(
+    lista: ProjectTicketEntity[],
+  ): Promise<ResumenTicket[]> {
+    if (lista.length === 0) return [];
+    const ids = lista.map((t) => t.id);
+    const responsables = [
+      ...new Set(
+        lista.map((t) => t.assigneeId).filter((x): x is string => !!x),
+      ),
+    ];
+    const [nombres, horas, comentarios, adjuntos] = await Promise.all([
+      responsables.length
+        ? this.colaboradores.find({
+            where: { id: In(responsables) },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as CollaboratorEntity[]),
+      this.horasDe(lista),
+      this.contar(this.comentarios, ids),
+      this.contar(this.adjuntos, ids),
+    ]);
+    const nombre = new Map(nombres.map((c) => [c.id, c.name]));
+    return lista.map((t) => {
+      const codigo = codigoDe(t.numero);
+      return {
+        id: t.id,
+        codigo,
+        numero: t.numero,
+        projectId: t.projectId,
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        assigneeId: t.assigneeId,
+        assigneeName: t.assigneeId ? (nombre.get(t.assigneeId) ?? null) : null,
+        dueDate: t.dueDate,
+        position: Number(t.position),
+        createdByName: t.createdByName,
+        updatedByName: t.updatedByName,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+        horas: horas.get(`${t.projectId}|${codigo}`) ?? 0,
+        comentarios: comentarios.get(t.id) ?? 0,
+        adjuntos: adjuntos.get(t.id) ?? 0,
+      };
+    });
+  }
+
+  /** Horas cargadas con el código de cada ticket, en el proyecto del ticket. */
+  private async horasDe(
+    lista: ProjectTicketEntity[],
+  ): Promise<Map<string, number>> {
+    const codigos = [...new Set(lista.map((t) => codigoDe(t.numero)))];
+    const proyectos = [...new Set(lista.map((t) => t.projectId))];
+    type Fila = { projectId: string; codigo: string; horas: number };
+    const filas = await this.tickets.manager
+      .query<Fila[]>(
+        `SELECT project_id AS "projectId", upper(trim(task_id)) AS codigo, SUM(hours)::float AS horas
+           FROM tracker.time_entries
+          WHERE upper(trim(task_id)) = ANY($1) AND project_id = ANY($2)
+          GROUP BY 1, 2`,
+        [codigos, proyectos],
+      )
+      .catch((e: unknown) => {
+        this.logger.warn(
+          `No se pudieron sumar las horas de los tickets: ${(e as Error).message}`,
+        );
+        return [] as Array<{
+          projectId: string;
+          codigo: string;
+          horas: number;
+        }>;
+      });
+    return new Map(
+      (
+        filas as Array<{ projectId: string; codigo: string; horas: number }>
+      ).map((f) => [
+        `${f.projectId}|${f.codigo}`,
+        Math.round(Number(f.horas) * 100) / 100,
+      ]),
+    );
+  }
+
+  private async contar(
+    repo:
+      | Repository<ProjectTicketCommentEntity>
+      | Repository<ProjectTicketAttachmentEntity>,
+    ids: string[],
+  ): Promise<Map<string, number>> {
+    const filas = await (repo as Repository<ProjectTicketCommentEntity>)
+      .createQueryBuilder('x')
+      .select('x.ticket_id', 'ticketId')
+      .addSelect('COUNT(*)::int', 'cantidad')
+      .where('x.ticket_id IN (:...ids)', { ids })
+      .groupBy('x.ticket_id')
+      .getRawMany<{ ticketId: string; cantidad: number }>();
+    return new Map(filas.map((f) => [f.ticketId, Number(f.cantidad)]));
+  }
+
+  private async armarDetalle(
+    t: ProjectTicketEntity,
+    a: Acceso,
+  ): Promise<DetalleTicket> {
+    const [[resumen], comentarios, adjuntos, porPersona] = await Promise.all([
+      this.resumenes([t]),
+      this.comentarios.find({
+        where: { ticketId: t.id },
+        order: { createdAt: 'ASC' },
+      }),
+      this.adjuntos.find({
+        where: { ticketId: t.id },
+        order: { createdAt: 'ASC' },
+      }),
+      this.tickets.manager
+        .query<Array<{ nombre: string; horas: number }>>(
+          `SELECT collaborator_name AS nombre, SUM(hours)::float AS horas
+             FROM tracker.time_entries
+            WHERE upper(trim(task_id)) = $1 AND project_id = $2
+            GROUP BY 1 ORDER BY 2 DESC`,
+          [codigoDe(t.numero), t.projectId],
+        )
+        .catch(() => [] as Array<{ nombre: string; horas: number }>),
+    ]);
+    return {
+      ...resumen,
+      descriptionHtml: t.descriptionHtml,
+      puedeEliminar: this.puedeEliminar(t, a),
+      comentariosLista: comentarios.map((c) => this.comentario(c, a)),
+      adjuntosLista: adjuntos.map((x) => this.adjunto(x, t, a)),
+      horasPorPersona: (
+        porPersona as Array<{ nombre: string; horas: number }>
+      ).map((f) => ({
+        nombre: f.nombre,
+        horas: Math.round(Number(f.horas) * 100) / 100,
+      })),
+    };
+  }
+
+  private comentario(c: ProjectTicketCommentEntity, a: Acceso): Comentario {
+    return {
+      id: c.id,
+      bodyHtml: c.bodyHtml,
+      authorName: c.authorName,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      editado: c.updatedAt.getTime() - c.createdAt.getTime() > 1000,
+      puedeEditar: c.authorUid === a.uid,
+      puedeEliminar: c.authorUid === a.uid || a.esAdmin,
+    };
+  }
+
+  private adjunto(
+    x: ProjectTicketAttachmentEntity,
+    _t: ProjectTicketEntity,
+    a: Acceso,
+  ): Adjunto {
+    return {
+      id: x.id,
+      fileName: x.fileName,
+      contentType: x.contentType,
+      sizeBytes: x.sizeBytes,
+      uploadedByName: x.uploadedByName,
+      createdAt: x.createdAt,
+      puedeEliminar: this.puedeBorrarAdjunto(x, a),
+    };
+  }
+
+  // ---------- Avisos por mail ----------
+
+  private enSegundoPlano(p: Promise<unknown>) {
+    p.catch((e: unknown) =>
+      this.logger.error(`Ticketera: ${(e as Error).message}`),
+    );
+  }
+
+  private async borrarArchivo(path: string) {
+    await getStorage(this.firebaseApp)
+      .bucket()
+      .file(path)
+      .delete({ ignoreNotFound: true });
+  }
+
+  private urlFrontend() {
+    return (
+      this.config.get<string>('FRONTEND_PUBLIC_URL') ||
+      'https://tracker.capasso.tech'
+    ).replace(/\/+$/, '');
+  }
+
+  private async datosAviso(t: ProjectTicketEntity): Promise<DatosAviso> {
+    const p = await this.proyectos.findOneBy({ id: t.projectId });
+    return {
+      codigo: codigoDe(t.numero),
+      titulo: t.title,
+      proyecto: p?.name ?? 'su proyecto',
+      enlace: `${this.urlFrontend()}/tickets/${t.id}`,
+    };
+  }
+
+  /** Colaborador que creó el ticket (por su usuario). */
+  private async idDelCreador(t: ProjectTicketEntity): Promise<string | null> {
+    const c = await this.colaboradores.findOneBy({ userId: t.createdByUid });
+    return c?.id ?? null;
+  }
+
+  private async mandar(ids: string[], subject: string, html: string) {
+    if (ids.length === 0) return;
+    const destinos = await this.colaboradores.find({
+      where: { id: In(ids), active: true },
+    });
+    await enviarAUnoPorUno(this.correo, mailsPorColaborador(destinos), {
+      subject,
+      html,
+    });
+  }
+
+  private async avisarAsignacion(t: ProjectTicketEntity, a: Acceso) {
+    if (!t.assigneeId) return;
+    const d = await this.datosAviso(t);
+    await this.mandar(
+      [t.assigneeId],
+      `[${d.codigo}] Te asignaron: ${t.title}`,
+      correoDeAsignacion({
+        ...d,
+        quien: a.nombre,
+        estado: NOMBRE_ESTADO[t.status],
+        prioridad: NOMBRE_PRIORIDAD[t.priority],
+        vence: t.dueDate ? t.dueDate.split('-').reverse().join('/') : null,
+      }),
+    );
+  }
+
+  private async avisarCambioDeEstado(
+    t: ProjectTicketEntity,
+    antes: EstadoTicket,
+    a: Acceso,
+  ) {
+    const ids = interesados(
+      [t.assigneeId, await this.idDelCreador(t)],
+      a.colaboradorId,
+    );
+    if (ids.length === 0) return;
+    const d = await this.datosAviso(t);
+    await this.mandar(
+      ids,
+      `[${d.codigo}] ${NOMBRE_ESTADO[t.status]}: ${t.title}`,
+      correoDeCambioDeEstado({
+        ...d,
+        quien: a.nombre,
+        antes: NOMBRE_ESTADO[antes],
+        ahora: NOMBRE_ESTADO[t.status],
+      }),
+    );
+  }
+
+  private async avisarComentario(
+    t: ProjectTicketEntity,
+    c: ProjectTicketCommentEntity,
+    a: Acceso,
+  ) {
+    const ids = interesados(
+      [t.assigneeId, await this.idDelCreador(t)],
+      a.colaboradorId,
+    );
+    if (ids.length === 0) return;
+    const d = await this.datosAviso(t);
+    await this.mandar(
+      ids,
+      `[${d.codigo}] Nuevo comentario: ${t.title}`,
+      correoDeComentario({
+        ...d,
+        quien: a.nombre,
+        texto: textoPlano(c.bodyHtml),
+      }),
+    );
+  }
+}
