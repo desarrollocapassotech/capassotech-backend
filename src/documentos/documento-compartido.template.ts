@@ -38,3 +38,21 @@ export function correoDeDocumentoCompartido(datos: {
     bodyHtml: `${mensaje}${boton(datos.enlacePublico, 'Ver documento')}${edicion}`,
   });
 }
+
+/** Mail que reciben el creador y los compartidos cuando alguien edita el documento. */
+export function correoDeDocumentoEditado(datos: {
+  quien: string;
+  titulo: string;
+  enlace: string;
+  puedeEditar: boolean;
+}): string {
+  return buildEmailShell({
+    eyebrow: 'Documentos',
+    title: datos.titulo,
+    intro: `${datos.quien} editó este documento.`,
+    bodyHtml: boton(
+      datos.enlace,
+      datos.puedeEditar ? 'Abrir en el tracker' : 'Ver documento',
+    ),
+  });
+}

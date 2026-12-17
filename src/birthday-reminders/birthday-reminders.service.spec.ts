@@ -133,10 +133,10 @@ describe('BirthdayRemindersService', () => {
   });
 
   it('a cada uno le llega a su mail de empresa y al personal', async () => {
-    const ambos = collaborator({ id: 'admin2', name: 'Admin 2', roles: [UserRole.ADMIN], workEmail: 'admin2@capasso.tech', personalEmail: 'admin2@gmail.com' });
+    const ambos = collaborator({ id: 'admin2', name: 'Admin 2', roles: [UserRole.ADMIN], workEmail: 'admin2@capassotech.com', personalEmail: 'admin2@gmail.com' });
     const { service, resend } = setup([collaborator({ birthDate: '1990-11-13' }), ambos]);
     await service.sendDueReminders(NOW);
-    expect(resend.send.mock.calls.map(([options]) => options.to)).toEqual([['admin2@capasso.tech', 'admin2@gmail.com']]);
+    expect(resend.send.mock.calls.map(([options]) => options.to)).toEqual([['admin2@capassotech.com', 'admin2@gmail.com']]);
   });
 
   it('el cumpleañero no recibe su propio aviso', async () => {
