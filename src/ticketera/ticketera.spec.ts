@@ -9,9 +9,12 @@ import {
   interesados,
   nombreDeArchivo,
   numeroDeCodigo,
+  ponerMenciones,
   posicionValida,
+  separarMenciones,
   tipoDeAdjunto,
 } from './ticketera';
+import { sanearHtml } from '../documentos/documentos';
 import {
   correoDeAsignacion,
   correoDeCambioDeEstado,
@@ -145,5 +148,34 @@ describe('ticketera: mails', () => {
   it('pasa el comentario a texto plano', () => {
     expect(textoPlano('<p>Hola</p><p>a &amp; b</p>')).toBe('Hola\na & b');
     expect(textoPlano('<p>' + 'x'.repeat(700) + '</p>', 10)).toHaveLength(10);
+  });
+});
+
+describe('menciones en comentarios', () => {
+  // Mismo saneado que usan los comentarios.
+  const sanear = (html: string) => sanearHtml(html);
+
+  it('conserva la mención con el nombre de la base', () => {
+    const { html, marca, menciones } = separarMenciones(
+      '<p>Hola <span data-type="mention" data-id="abc-1" data-label="Viejo">@Viejo</span>, mirá esto</p>',
+    );
+    const final = ponerMenciones(
+      sanear(html),
+      marca,
+      menciones,
+      new Map([['abc-1', 'Ana <Pérez>']]),
+    );
+    expect(final).toBe(
+      '<p>Hola <span data-type="mention" data-id="abc-1">@Ana &lt;Pérez&gt;</span>, mirá esto</p>',
+    );
+    expect(menciones).toEqual([{ id: 'abc-1', label: 'Viejo' }]);
+  });
+
+  it('si la persona no existe deja el texto y descarta ids raros', () => {
+    const { html, marca, menciones } = separarMenciones(
+      '<p><span data-type="mention" data-id="x9" data-label="Juan">@Juan</span> <span data-type="mention" data-id="a b" onclick="x">@Mal</span><script>alert(1)</script></p>',
+    );
+    const final = ponerMenciones(sanear(html), marca, menciones, new Map());
+    expect(final).toBe('<p>@Juan @Mal</p>');
   });
 });
