@@ -12,6 +12,8 @@ export interface CreateProjectDto {
   billableConfig?: Partial<BillableHoursCalculationConfig> | null;
   jiraConnectionKey?: string | null;
   jiraIds?: string[];
+  /** Clave de las tareas (VTO): mayúsculas y números, empieza con letra. Vacía: sin clave. */
+  ticketKey?: string | null;
   billableHoursLimit?: number | null;
   managerIds?: string[];
   teamMemberIds?: string[];

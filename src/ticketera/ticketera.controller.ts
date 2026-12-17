@@ -59,7 +59,7 @@ export class TicketeraController {
     return this.ticketera.asignables(projectId, u);
   }
 
-  /** Busca un ticket por su código (TK-12) para cargarle horas. */
+  /** Busca un ticket por su código (VTO-12) para cargarle horas. */
   @Get('codigo/:codigo')
   porCodigo(@Param('codigo') codigo: string, @CurrentUser() u: Usuario) {
     return this.ticketera.porCodigo(codigo, u);

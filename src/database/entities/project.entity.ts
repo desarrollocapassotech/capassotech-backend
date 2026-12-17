@@ -34,6 +34,14 @@ export class ProjectEntity {
   @Column({ name: 'jira_connection_key', type: 'text', nullable: true })
   jiraConnectionKey: string | null;
 
+  /**
+   * Clave de las tareas del proyecto (VTO, FAK…): las tareas nuevas son <clave>-<número>. Para los
+   * proyectos que venían de Jira es la misma clave, así las horas cargadas con esos códigos siguen
+   * sumando. Única entre proyectos.
+   */
+  @Column({ name: 'ticket_key', type: 'text', nullable: true })
+  ticketKey: string | null;
+
   @Column({ name: 'jira_ids', type: 'text', array: true, default: '{}' })
   jiraIds: string[];
 

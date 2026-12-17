@@ -54,18 +54,19 @@ export const TAMANIO_MAXIMO_COMENTARIO = 100 * 1024;
 /** Adjuntos de una tarea: hasta 10 MB cada uno. */
 export const TAMANIO_MAXIMO_ADJUNTO = 10 * 1024 * 1024;
 export const CARPETA_ADJUNTOS = 'ticketera/adjuntos';
-export const PREFIJO_CODIGO = 'TK';
+/** Clave de tareas de un proyecto: VTO, FAK, PR (como las de Jira). */
+export const CLAVE_VALIDA = /^[A-Z][A-Z0-9]{0,9}$/;
 
-/** TK-<número>: lo que se carga como "ID" en Registrar horas. */
-export const codigoDe = (numero: number) => `${PREFIJO_CODIGO}-${numero}`;
+/** <clave>-<número>: lo que se carga como "ID" en Registrar horas. */
+export const codigoDe = (clave: string, numero: number) => `${clave}-${numero}`;
 
-/** El número de un código como TK-12 (sin importar mayúsculas ni espacios), o null. */
-export function numeroDeCodigo(valor: unknown): number | null {
+/** Un código como vto-12 en su forma guardada (VTO-12), o null si no es un código. */
+export function normalizarCodigo(valor: unknown): string | null {
   if (typeof valor !== 'string') return null;
-  const m = /^tk-(\d{1,9})$/i.exec(valor.trim());
+  const m = /^([A-Z][A-Z0-9]{0,9})-(\d{1,9})$/.exec(valor.trim().toUpperCase());
   if (!m) return null;
-  const n = Number(m[1]);
-  return n > 0 ? n : null;
+  const n = Number(m[2]);
+  return n > 0 ? `${m[1]}-${n}` : null;
 }
 
 /** Fecha límite: AAAA-MM-DD válida, null para sacarla, undefined si no vino. */

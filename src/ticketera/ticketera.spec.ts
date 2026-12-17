@@ -8,7 +8,7 @@ import {
   fechaValida,
   interesados,
   nombreDeArchivo,
-  numeroDeCodigo,
+  normalizarCodigo,
   ponerMenciones,
   posicionValida,
   separarMenciones,
@@ -24,13 +24,15 @@ import {
 
 describe('ticketera: reglas', () => {
   it('arma y lee el código del ticket', () => {
-    expect(codigoDe(12)).toBe('TK-12');
-    expect(numeroDeCodigo('TK-12')).toBe(12);
-    expect(numeroDeCodigo(' tk-7 ')).toBe(7);
-    expect(numeroDeCodigo('TK-0')).toBeNull();
-    expect(numeroDeCodigo('ABC-12')).toBeNull();
-    expect(numeroDeCodigo('TK-')).toBeNull();
-    expect(numeroDeCodigo(12)).toBeNull();
+    expect(codigoDe('VTO', 12)).toBe('VTO-12');
+    expect(normalizarCodigo('VTO-12')).toBe('VTO-12');
+    expect(normalizarCodigo(' vto-7 ')).toBe('VTO-7');
+    expect(normalizarCodigo('TK-3')).toBe('TK-3');
+    expect(normalizarCodigo('PR-012')).toBe('PR-12');
+    expect(normalizarCodigo('VTO-0')).toBeNull();
+    expect(normalizarCodigo('1A-2')).toBeNull();
+    expect(normalizarCodigo('VTO-')).toBeNull();
+    expect(normalizarCodigo(12)).toBeNull();
   });
 
   it('acepta solo los estados y prioridades fijos', () => {
