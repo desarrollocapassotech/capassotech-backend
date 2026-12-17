@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,7 +10,11 @@ import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
 import { AuthService } from '../auth/auth.service';
-import { mailsDeColaborador, sinRepetir } from '../common/collaborator-emails';
+import {
+  enviarAUnoPorUno,
+  mailsDeColaborador,
+  sinRepetir,
+} from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
   ClientEntity,
@@ -20,7 +25,11 @@ import {
   ProjectEntity,
   UserRole,
 } from '../database/entities';
-import { correoDeDocumentoCompartido } from './documento-compartido.template';
+import { avisosDeEdicion, type Interesado } from './aviso-edicion';
+import {
+  correoDeDocumentoCompartido,
+  correoDeDocumentoEditado,
+} from './documento-compartido.template';
 import {
   CARPETA_IMAGENES,
   MAXIMO_DESTINATARIOS,
@@ -120,6 +129,8 @@ export interface DocumentoPublico {
 
 @Injectable()
 export class DocumentosService {
+  private readonly logger = new Logger(DocumentosService.name);
+
   constructor(
     @InjectRepository(ProjectDocumentEntity)
     private readonly documentos: Repository<ProjectDocumentEntity>,
@@ -205,6 +216,7 @@ export class DocumentosService {
   ): Promise<DetalleDocumento> {
     const { d, roles, visible } = await this.paraEditar(id, autor);
     const perfil = await this.auth.getProfile(autor.uid, autor.email);
+    const antes = { title: d.title, contentHtml: d.contentHtml };
 
     if (datos.title !== undefined) d.title = this.titulo(datos.title);
     if (datos.projectId !== undefined && datos.projectId !== d.projectId) {
@@ -221,12 +233,80 @@ export class DocumentosService {
       d.contentHtml = contenido.html;
     }
     d.updatedByName = perfil.name || autor.email;
-    return this.conContenido(
-      await this.documentos.save(d),
-      autor.uid,
-      roles,
-      visible,
-    );
+    const guardado = await this.documentos.save(d);
+    // Solo cuenta como edición si cambió el título o el contenido (mover de proyecto no avisa).
+    // El aviso no frena la respuesta: si falla, el documento ya quedó guardado.
+    if (
+      guardado.title !== antes.title ||
+      guardado.contentHtml !== antes.contentHtml
+    ) {
+      void this.avisarEdicion(guardado, autor, d.updatedByName);
+    }
+    return this.conContenido(guardado, autor.uid, roles, visible);
+  }
+
+  /** Avisa por mail al creador y a los compartidos que alguien editó el documento. */
+  private async avisarEdicion(
+    d: ProjectDocumentEntity,
+    autor: Autor,
+    quien: string,
+  ): Promise<void> {
+    try {
+      const accesos = await this.accesos.find({ where: { documentId: d.id } });
+      const uids = [
+        ...new Set(
+          [d.createdByUid, ...accesos.map((a) => a.userId)].filter(
+            (uid): uid is string => !!uid,
+          ),
+        ),
+      ];
+      const equipo = uids.length
+        ? await this.colaboradores.find({ where: { userId: In(uids) } })
+        : [];
+      const mailsDe = (uid: string | null) => {
+        const c = uid ? equipo.find((e) => e.userId === uid) : undefined;
+        return c ? mailsDeColaborador(c) : [];
+      };
+      const interesados: Interesado[] = [
+        {
+          uid: d.createdByUid,
+          mails: mailsDe(d.createdByUid),
+          puedeEditar: true,
+        },
+        ...accesos.map((a) => ({
+          uid: a.userId,
+          // Del equipo: a sus mails (empresa y, si aplica, personal). Si no, al correo compartido.
+          mails: a.canEdit ? [a.email, ...mailsDe(a.userId)] : [a.email],
+          puedeEditar: a.canEdit,
+        })),
+      ];
+      const avisos = avisosDeEdicion({
+        interesados,
+        editor: { uid: autor.uid, email: autor.email ?? '' },
+        hayEnlacePublico: !!d.publicToken,
+      });
+      for (const puedeEditar of [true, false]) {
+        const grupos = avisos
+          .filter((a) => a.puedeEditar === puedeEditar)
+          .map((a) => a.to);
+        if (!grupos.length) continue;
+        await enviarAUnoPorUno(this.correo, grupos, {
+          subject: `${quien} editó «${d.title}»`,
+          html: correoDeDocumentoEditado({
+            quien,
+            titulo: d.title,
+            puedeEditar,
+            enlace: puedeEditar
+              ? `${this.urlFrontend()}/documentos/${d.id}`
+              : `${this.urlFrontend()}/d/${d.publicToken}`,
+          }),
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `No se pudo avisar la edición del documento ${d.id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   /** Activa el enlace público. Si ya estaba, devuelve el mismo. */

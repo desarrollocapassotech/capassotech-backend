@@ -3,8 +3,9 @@ import type { ResendService, SendEmailOptions } from './resend.service';
 
 const logger = new Logger('NotificacionesColaboradores');
 
-// Las notificaciones a un colaborador salen a sus dos mails: el de empresa y el personal.
-// Si falta uno, va al que esté; si son iguales (sin importar mayúsculas), va una sola vez.
+// Las notificaciones a un colaborador salen a su mail de empresa. Al personal también, pero solo
+// si el de empresa es del dominio de la empresa (capassotech.com). Sin mail de empresa, van al
+// personal. Si son iguales (sin importar mayúsculas), va una sola vez.
 
 interface ConMails {
   workEmail?: string | null;
@@ -13,16 +14,24 @@ interface ConMails {
 
 const FORMATO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** Dominio de los mails de empresa: solo quien tiene uno de estos recibe también en el personal. */
+export const DOMINIO_EMPRESA = 'capassotech.com';
+
+const esDeEmpresa = (mail: string) =>
+  mail.toLowerCase().endsWith(`@${DOMINIO_EMPRESA}`);
+
 /** Los mails de un colaborador, primero el de empresa. */
 export function mailsDeColaborador(colaborador: ConMails): string[] {
-  return sinRepetir([colaborador.workEmail, colaborador.personalEmail]);
+  const [empresa] = sinRepetir([colaborador.workEmail]);
+  if (!empresa) return sinRepetir([colaborador.personalEmail]);
+  return esDeEmpresa(empresa)
+    ? sinRepetir([empresa, colaborador.personalEmail])
+    : [empresa];
 }
 
 /** Los mails de varios colaboradores juntos, sin repetir. */
 export function mailsDeColaboradores(colaboradores: ConMails[]): string[] {
-  return sinRepetir(
-    colaboradores.flatMap((c) => [c.workEmail, c.personalEmail]),
-  );
+  return sinRepetir(colaboradores.flatMap((c) => mailsDeColaborador(c)));
 }
 
 /** Limpia la lista: saca vacíos, inválidos y repetidos (sin importar mayúsculas). Respeta el orden. */
