@@ -1,6 +1,7 @@
 import type {
   EstadoTicket,
   PrioridadTicket,
+  TipoTicket,
 } from '../database/entities/project-ticket.entity';
 
 // Reglas de la ticketera que no dependen de la base (con tests).
@@ -31,15 +32,24 @@ export const NOMBRE_PRIORIDAD: Record<PrioridadTicket, string> = {
   urgente: 'Urgente',
 };
 
+export const TIPOS: TipoTicket[] = ['tarea', 'bug'];
+export const NOMBRE_TIPO: Record<TipoTicket, string> = {
+  tarea: 'Tarea',
+  bug: 'Bug',
+};
+
 export const esEstado = (v: unknown): v is EstadoTicket =>
   typeof v === 'string' && (ESTADOS as string[]).includes(v);
 export const esPrioridad = (v: unknown): v is PrioridadTicket =>
   typeof v === 'string' && (PRIORIDADES as string[]).includes(v);
 
+export const esTipo = (v: unknown): v is TipoTicket =>
+  typeof v === 'string' && (TIPOS as string[]).includes(v);
+
 export const LARGO_MAXIMO_TITULO = 200;
 /** Comentarios: texto enriquecido más corto que una descripción. */
 export const TAMANIO_MAXIMO_COMENTARIO = 100 * 1024;
-/** Adjuntos de un ticket: hasta 10 MB cada uno. */
+/** Adjuntos de una tarea: hasta 10 MB cada uno. */
 export const TAMANIO_MAXIMO_ADJUNTO = 10 * 1024 * 1024;
 export const CARPETA_ADJUNTOS = 'ticketera/adjuntos';
 export const PREFIJO_CODIGO = 'TK';

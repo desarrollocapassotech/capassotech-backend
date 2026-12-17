@@ -3,6 +3,7 @@ import {
   contentDisposition,
   esEstado,
   esPrioridad,
+  esTipo,
   extensionDe,
   fechaValida,
   interesados,
@@ -78,12 +79,39 @@ describe('ticketera: reglas', () => {
   });
 });
 
+describe('ticketera: tipo', () => {
+  it('acepta tarea y bug', () => {
+    expect(esTipo('tarea')).toBe(true);
+    expect(esTipo('bug')).toBe(true);
+    expect(esTipo('epica')).toBe(false);
+    expect(esTipo(undefined)).toBe(false);
+  });
+
+  it('nombra el bug en el mail', () => {
+    const html = correoDeCambioDeEstado({
+      codigo: 'TK-9',
+      titulo: 'Se cae',
+      proyecto: 'Vialto',
+      enlace: 'https://tracker.capasso.tech/tareas/y',
+      tipo: 'bug',
+      quien: 'Ana',
+      antes: 'Por hacer',
+      ahora: 'En curso',
+    });
+    expect(html).toContain(
+      'Ana pasó este bug de Vialto de Por hacer a En curso.',
+    );
+    expect(html).toContain('Abrir el bug');
+  });
+});
+
 describe('ticketera: mails', () => {
   const d = {
     codigo: 'TK-3',
     titulo: 'Arreglar <login>',
     proyecto: 'Vialto',
-    enlace: 'https://tracker.capasso.tech/tickets/x',
+    enlace: 'https://tracker.capasso.tech/tareas/x',
+    tipo: 'tarea' as const,
   };
 
   it('escapa el título y lleva el enlace', () => {
@@ -95,9 +123,9 @@ describe('ticketera: mails', () => {
       vence: '31/12/2026',
     });
     expect(html).toContain('TK-3 · Arreglar &lt;login&gt;');
-    expect(html).toContain('Ana te asignó este ticket.');
+    expect(html).toContain('Ana te asignó esta tarea.');
     expect(html).toContain('31/12/2026');
-    expect(html).toContain('https://tracker.capasso.tech/tickets/x');
+    expect(html).toContain('https://tracker.capasso.tech/tareas/x');
   });
 
   it('comentario y cambio de estado', () => {

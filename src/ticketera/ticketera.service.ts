@@ -29,6 +29,7 @@ import {
   UserRole,
   type EstadoTicket,
   type PrioridadTicket,
+  type TipoTicket,
 } from '../database/entities';
 import {
   CARPETA_IMAGENES,
@@ -47,6 +48,7 @@ import {
   codigoDe,
   esEstado,
   esPrioridad,
+  esTipo,
   extensionDe,
   fechaValida,
   interesados,
@@ -87,6 +89,7 @@ export interface DatosTicket {
   projectId?: unknown;
   title?: unknown;
   descriptionHtml?: unknown;
+  type?: unknown;
   status?: unknown;
   priority?: unknown;
   assigneeId?: unknown;
@@ -100,6 +103,7 @@ export interface ResumenTicket {
   numero: number;
   projectId: string;
   title: string;
+  type: TipoTicket;
   status: EstadoTicket;
   priority: PrioridadTicket;
   assigneeId: string | null;
@@ -221,11 +225,11 @@ export class TicketeraService {
   /** Para Registrar horas: con el código (TK-12) completa proyecto y título. */
   async porCodigo(codigo: string, autor: Autor) {
     const numero = numeroDeCodigo(codigo);
-    if (!numero) throw new NotFoundException('Ticket no encontrado.');
+    if (!numero) throw new NotFoundException('Tarea no encontrada.');
     const a = await this.acceso(autor);
     const t = await this.tickets.findOneBy({ numero });
     if (!t || !this.puedeVer(a, t.projectId)) {
-      throw new NotFoundException('Ticket no encontrado.');
+      throw new NotFoundException('Tarea no encontrada.');
     }
     return {
       id: t.id,
@@ -273,6 +277,7 @@ export class TicketeraService {
     t.projectId = projectId;
     t.title = title;
     t.descriptionHtml = this.descripcion(datos.descriptionHtml);
+    t.type = datos.type === undefined ? 'tarea' : this.tipo(datos.type);
     t.status =
       datos.status === undefined ? 'por_hacer' : this.estado(datos.status);
     t.priority =
@@ -311,6 +316,10 @@ export class TicketeraService {
     }
     if (datos.descriptionHtml !== undefined) {
       t.descriptionHtml = this.descripcion(datos.descriptionHtml);
+      cambio = true;
+    }
+    if (datos.type !== undefined) {
+      t.type = this.tipo(datos.type);
       cambio = true;
     }
     if (datos.priority !== undefined) {
@@ -361,7 +370,7 @@ export class TicketeraService {
     const t = await this.cargar(id, a);
     if (!this.puedeEliminar(t, a)) {
       throw new ForbiddenException(
-        'Solo un admin o quien creó el ticket lo puede borrar.',
+        'Solo un admin o quien creó la tarea la puede borrar.',
       );
     }
     const archivos = await this.adjuntos.find({ where: { ticketId: t.id } });
@@ -545,12 +554,12 @@ export class TicketeraService {
       colaboradorId: colaborador?.id ?? null,
     };
     if (!roles.some((r) => ROLES_HABILITADOS.includes(r))) {
-      throw new ForbiddenException('No tenés acceso a los tickets.');
+      throw new ForbiddenException('No tenés acceso a las tareas.');
     }
     if (roles.some((r) => ROLES_TODOS.includes(r)))
       return { ...base, proyectos: null };
     if (!roles.some((r) => ROLES_MIEMBROS.includes(r))) {
-      throw new ForbiddenException('No tenés acceso a los tickets.');
+      throw new ForbiddenException('No tenés acceso a las tareas.');
     }
     const proyectos = new Set<string>();
     if (colaborador) {
@@ -578,7 +587,7 @@ export class TicketeraService {
     const t = await this.tickets.findOneBy({ id });
     // Si no lo puede ver, para él no existe.
     if (!t || !this.puedeVer(a, t.projectId))
-      throw new NotFoundException('Ticket no encontrado.');
+      throw new NotFoundException('Tarea no encontrada.');
     return t;
   }
 
@@ -606,7 +615,7 @@ export class TicketeraService {
   private descripcion(valor: unknown) {
     const r = contenidoValido(valor);
     if ('error' in r)
-      throw new BadRequestException(r.error.replace('documento', 'ticket'));
+      throw new BadRequestException(r.error.replace('documento', 'tarea'));
     return r.html;
   }
 
@@ -629,6 +638,12 @@ export class TicketeraService {
   private estado(valor: unknown): EstadoTicket {
     if (!esEstado(valor))
       throw new BadRequestException('El estado no es válido.');
+    return valor;
+  }
+
+  private tipo(valor: unknown): TipoTicket {
+    if (!esTipo(valor))
+      throw new BadRequestException('El tipo tiene que ser tarea o bug.');
     return valor;
   }
 
@@ -696,6 +711,7 @@ export class TicketeraService {
         numero: t.numero,
         projectId: t.projectId,
         title: t.title,
+        type: t.type,
         status: t.status,
         priority: t.priority,
         assigneeId: t.assigneeId,
@@ -730,7 +746,7 @@ export class TicketeraService {
       )
       .catch((e: unknown) => {
         this.logger.warn(
-          `No se pudieron sumar las horas de los tickets: ${(e as Error).message}`,
+          `No se pudieron sumar las horas de las tareas: ${(e as Error).message}`,
         );
         return [] as Array<{
           projectId: string;
@@ -860,7 +876,8 @@ export class TicketeraService {
       codigo: codigoDe(t.numero),
       titulo: t.title,
       proyecto: p?.name ?? 'su proyecto',
-      enlace: `${this.urlFrontend()}/tickets/${t.id}`,
+      enlace: `${this.urlFrontend()}/tareas/${t.id}`,
+      tipo: t.type,
     };
   }
 
