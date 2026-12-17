@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { mailsDeColaboradores } from '../common/collaborator-emails';
+import { enviarAUnoPorUno, mailsPorColaborador } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import { BirthdayReminderEntity, CollaboratorEntity, UserRole } from '../database/entities';
 import { birthdayReminderSubject, buildBirthdayReminderHtml } from './birthday-reminder-notification.template';
@@ -61,7 +61,7 @@ export class BirthdayRemindersService {
         if (!(REMINDER_DAYS_BEFORE as readonly number[]).includes(daysUntil)) continue;
 
         // El cumpleañero no recibe su propio aviso aunque sea admin o contable.
-        const recipients = mailsDeColaboradores(watchers.filter((watcher) => watcher.id !== collaborator.id));
+        const recipients = mailsPorColaborador(watchers.filter((watcher) => watcher.id !== collaborator.id));
         if (recipients.length === 0) {
           this.logger.warn(`Cumpleaños de ${collaborator.name}: no hay admin ni contable con email configurado; se omite el aviso.`);
           continue;
@@ -81,7 +81,7 @@ export class BirthdayRemindersService {
   // Se reserva el aviso ANTES de mandarlo (la PK actúa de lock, igual que en
   // HoursAlertsService). Si el email no sale, se libera la reserva: ese aviso se
   // pierde, pero el del día siguiente sale igual.
-  private async notify(collaborator: CollaboratorEntity, birthday: string, daysUntil: number, age: number, recipients: string[]): Promise<boolean> {
+  private async notify(collaborator: CollaboratorEntity, birthday: string, daysUntil: number, age: number, recipients: string[][]): Promise<boolean> {
     const key = { collaboratorId: collaborator.id, birthday, daysBefore: daysUntil };
     try {
       await this.reminderRepository.insert(key);
@@ -98,8 +98,7 @@ export class BirthdayRemindersService {
         ['Fecha', `${day}/${month}/${year}`],
         ['Cumple', `${age} años`],
       ];
-      sent = await this.resendService.send({
-        to: recipients,
+      sent = await enviarAUnoPorUno(this.resendService, recipients, {
         subject: birthdayReminderSubject(collaborator.name, daysUntil),
         html: buildBirthdayReminderHtml(collaborator.name, daysUntil, rows),
       });
