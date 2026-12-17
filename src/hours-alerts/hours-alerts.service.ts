@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import { enviarAUnoPorUno, mailsPorColaborador } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import { ClientHoursAlertEntity, CollaboratorEntity, ProjectCollaboratorEntity, ProjectCollaboratorRole, UserRole } from '../database/entities';
 import { NotifyHighHoursDto } from './hours-alerts.dto';
@@ -51,7 +52,7 @@ export class HoursAlertsService {
       ]);
       const managerIds = new Set(managerAssignments.map((assignment) => assignment.collaboratorId));
       const watchers = collaborators.filter((collaborator) => managerIds.has(collaborator.id) || collaborator.roles.includes(UserRole.ADMIN));
-      const recipients = [...new Set(watchers.map((watcher) => watcher.workEmail ?? watcher.personalEmail).filter((email): email is string => !!email))];
+      const recipients = mailsPorColaborador(watchers);
       if (recipients.length === 0) {
         this.logger.warn(`Cliente ${clientId}: horas muy altas pero no hay PM ni admin con email configurado; se omite la notificación.`);
         return { sent: false };
@@ -66,7 +67,7 @@ export class HoursAlertsService {
       ];
       const html = buildHighHoursAlertHtml(rows);
 
-      await this.resendService.send({ to: recipients, subject: `Horas muy altas: ${dto.clientName}`, html });
+      await enviarAUnoPorUno(this.resendService, recipients, { subject: `Horas muy altas: ${dto.clientName}`, html });
       return { sent: true };
     } catch (error) {
       this.logger.error(`No se pudo notificar horas altas del cliente ${clientId}: ${(error as Error).message}`);

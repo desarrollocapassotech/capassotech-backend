@@ -81,14 +81,20 @@ describe('BirthdayRemindersService', () => {
       await service.sendDueReminders(new Date(`2026-11-${day}T15:00:00Z`));
     }
 
-    expect(resend.send).toHaveBeenCalledTimes(4);
+    expect(resend.send).toHaveBeenCalledTimes(8);
     expect(resend.send.mock.calls.map(([options]) => options.subject)).toEqual([
       'En 3 días cumple años Ana',
+      'En 3 días cumple años Ana',
+      'En 2 días cumple años Ana',
       'En 2 días cumple años Ana',
       'Mañana cumple años Ana',
+      'Mañana cumple años Ana',
+      'Hoy cumple años Ana',
       'Hoy cumple años Ana',
     ]);
-    expect(resend.send.mock.calls[0][0].to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
+    // Un email por persona, a sus dos mails.
+    expect(resend.send.mock.calls[0][0].to).toEqual(['admin@capasso.tech']);
+    expect(resend.send.mock.calls[1][0].to).toEqual(['contador@mail.com']);
   });
 
   it('no avisa 4 días antes ni el día después', async () => {
@@ -124,6 +130,13 @@ describe('BirthdayRemindersService', () => {
     ]);
     await service.sendDueReminders(NOW);
     expect(resend.send).not.toHaveBeenCalled();
+  });
+
+  it('a cada uno le llega a su mail de empresa y al personal', async () => {
+    const ambos = collaborator({ id: 'admin2', name: 'Admin 2', roles: [UserRole.ADMIN], workEmail: 'admin2@capasso.tech', personalEmail: 'admin2@gmail.com' });
+    const { service, resend } = setup([collaborator({ birthDate: '1990-11-13' }), ambos]);
+    await service.sendDueReminders(NOW);
+    expect(resend.send.mock.calls.map(([options]) => options.to)).toEqual([['admin2@capasso.tech', 'admin2@gmail.com']]);
   });
 
   it('el cumpleañero no recibe su propio aviso', async () => {

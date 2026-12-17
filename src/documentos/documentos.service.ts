@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
 import { AuthService } from '../auth/auth.service';
+import { mailsDeColaborador, sinRepetir } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
   ClientEntity,
@@ -299,6 +300,9 @@ export class DocumentosService {
     await this.asegurarEnlace(d);
     const registrados = await this.registrados(emails);
     const sinEnviar: string[] = [];
+    // A alguien del equipo le llega a sus dos mails (empresa y personal). Si se eligieron los
+    // dos mails de la misma persona, el aviso sale una sola vez.
+    const yaAvisados = new Set<string>();
     for (const email of emails) {
       const r = registrados.get(email);
       const puedeEditar = r?.tipo === 'equipo';
@@ -318,8 +322,15 @@ export class DocumentosService {
           sharedByName: quien,
         }),
       );
+      const para = puedeEditar
+        ? sinRepetir([email, ...(r?.mails ?? [])]).filter(
+            (m) => !yaAvisados.has(m.toLowerCase()),
+          )
+        : [email];
+      if (para.length === 0) continue;
+      para.forEach((m) => yaAvisados.add(m.toLowerCase()));
       const enviado = await this.correo.send({
-        to: [email],
+        to: para,
         subject: `${quien} te compartió «${d.title}»`,
         html: correoDeDocumentoCompartido({
           quien,
@@ -509,7 +520,12 @@ export class DocumentosService {
   private async registrados(emails: string[]) {
     const resultado = new Map<
       string,
-      { uid: string; nombre: string; tipo: 'equipo' | 'cliente' }
+      {
+        uid: string;
+        nombre: string;
+        tipo: 'equipo' | 'cliente';
+        mails?: string[];
+      }
     >();
     const [equipo, clientes] = await Promise.all([
       this.colaboradores.find({ where: { active: true } }),
@@ -534,6 +550,7 @@ export class DocumentosService {
             uid: c.userId,
             nombre: c.name,
             tipo: 'equipo',
+            mails: mailsDeColaborador(c),
           });
         }
       }

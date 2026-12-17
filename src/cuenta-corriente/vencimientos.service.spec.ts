@@ -88,13 +88,14 @@ function setup(cargos = [cobro, pago], env: Record<string, string> = { CC_DUE_RE
 }
 
 describe('VencimientosService', () => {
-  it('manda un solo email con los cobros y pagos del día a admin y contables', async () => {
+  it('manda un email por persona (admin y contables) con los cobros y pagos del día', async () => {
     const { service, resend, cc } = setup();
     expect(await service.avisarVencimientos('2026-11-10')).toEqual({ sent: 2 });
     expect(cc.cargosQueVencen).toHaveBeenCalledWith('2026-11-10');
-    expect(resend.send).toHaveBeenCalledTimes(1);
+    expect(resend.send).toHaveBeenCalledTimes(2);
     const { to, subject, html } = resend.send.mock.calls[0][0];
-    expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
+    expect(to).toEqual(['admin@capasso.tech']);
+    expect(resend.send.mock.calls[1][0].to).toEqual(['contador@mail.com']);
     expect(subject).toBe('Hoy vencen 1 cobro y 1 pago de la cuenta corriente');
     expect(html).toContain('Puerto Rico');
     expect(html).toContain('US$ 1.600,00');
@@ -113,12 +114,12 @@ describe('VencimientosService', () => {
     const { service, resend } = setup();
     await service.avisarVencimientos('2026-11-10');
     expect(await service.avisarVencimientos('2026-11-10')).toEqual({ sent: 0 });
-    expect(resend.send).toHaveBeenCalledTimes(1);
+    expect(resend.send).toHaveBeenCalledTimes(2);
   });
 
   it('si el email no sale, libera las reservas para poder reintentar', async () => {
     const { service, resend, reservados } = setup();
-    resend.send.mockResolvedValueOnce(false);
+    resend.send.mockResolvedValue(false);
     expect(await service.avisarVencimientos('2026-11-10')).toEqual({ sent: 0 });
     expect(reservados.size).toBe(0);
   });
@@ -142,12 +143,13 @@ describe('VencimientosService.avisarPendientesSemanal', () => {
   const porVencer = { ...pago, vencimiento: '2026-11-12', vencido: false };
   const sinVencimiento = { ...cobro, id: 'm5', cuenta: 'Vialto', vencimiento: null, vencido: false };
 
-  it('manda un solo email con lo pendiente de clientes y colaboradores, vencido o no', async () => {
+  it('manda un email por persona con lo pendiente de clientes y colaboradores, vencido o no', async () => {
     const { service, resend, cc } = setup([vencido, sinVencimiento, porVencer] as never);
     expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 3 });
     expect(cc.cargosPendientes).toHaveBeenCalledWith('2026-11-09');
     const { to, subject, html } = resend.send.mock.calls[0][0];
-    expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
+    expect(to).toEqual(['admin@capasso.tech']);
+    expect(resend.send.mock.calls[1][0].to).toEqual(['contador@mail.com']);
     expect(subject).toBe('Saldos pendientes: 2 cobros y 1 pago (1 vencido)');
     expect(html).toContain('Cobros a clientes');
     expect(html).toContain('Pagos a colaboradores');
@@ -167,12 +169,12 @@ describe('VencimientosService.avisarPendientesSemanal', () => {
     const { service, resend } = setup([vencido] as never);
     await service.avisarPendientesSemanal('2026-11-09');
     expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
-    expect(resend.send).toHaveBeenCalledTimes(1);
+    expect(resend.send).toHaveBeenCalledTimes(2);
   });
 
   it('si el email no sale, libera la reserva para poder reintentar', async () => {
     const { service, resend, enviados } = setup([vencido] as never);
-    resend.send.mockResolvedValueOnce(false);
+    resend.send.mockResolvedValue(false);
     expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
     expect(enviados.size).toBe(0);
   });
@@ -211,12 +213,13 @@ describe('vencimientosSubject', () => {
       expect(await service.avisarRetiroDelMes('2027-02-01')).toEqual({ sent: 1 });
       expect(cc.resumenParaRetiro).toHaveBeenCalledWith('2027-01');
       const { to, subject, html } = resend.send.mock.calls[0][0];
-      expect(to).toEqual(['admin@capasso.tech', 'contador@mail.com']);
+      expect(to).toEqual(['admin@capasso.tech']);
+    expect(resend.send.mock.calls[1][0].to).toEqual(['contador@mail.com']);
       expect(subject).toBe('Cargá tu sueldo de enero 2027');
       expect(html).toContain('50% del flujo neto');
       expect(html).toContain('/admin/retiro?mes=2027-01');
       expect(await service.avisarRetiroDelMes('2027-02-01')).toEqual({ sent: 0 });
-      expect(resend.send).toHaveBeenCalledTimes(1);
+      expect(resend.send).toHaveBeenCalledTimes(2);
     });
 
     it('no avisa si el retiro ya se cargó ni antes del arranque', async () => {
@@ -229,7 +232,7 @@ describe('vencimientosSubject', () => {
 
     it('si el email no sale, libera el mes para reintentar', async () => {
       const { service, resend, mesesAvisados } = setup();
-      resend.send.mockResolvedValueOnce(false);
+      resend.send.mockResolvedValue(false);
       expect(await service.avisarRetiroDelMes('2027-03-01')).toEqual({ sent: 0 });
       expect(mesesAvisados.has('2027-02')).toBe(false);
     });

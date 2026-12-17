@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { enviarAUnoPorUno, mailsPorColaborador } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
   CcDueReminderEntity,
@@ -97,8 +98,7 @@ export class VencimientosService {
 
       let sent = false;
       try {
-        sent = await this.resend.send({
-          to: destinatarios,
+        sent = await enviarAUnoPorUno(this.resend, destinatarios, {
           subject: vencimientosSubject(reservados),
           html: buildVencimientosHtml(fecha, reservados, this.urlFrontend()),
         });
@@ -147,8 +147,7 @@ export class VencimientosService {
 
       let sent = false;
       try {
-        sent = await this.resend.send({
-          to: destinatarios,
+        sent = await enviarAUnoPorUno(this.resend, destinatarios, {
           subject: pendientesSubject(cargos),
           html: buildPendientesHtml(fecha, cargos, this.urlFrontend()),
         });
@@ -198,8 +197,7 @@ export class VencimientosService {
 
       let sent = false;
       try {
-        sent = await this.resend.send({
-          to: destinatarios,
+        sent = await enviarAUnoPorUno(this.resend, destinatarios, {
           subject: retiroSubject(resumen),
           html: buildRetiroHtml(resumen, this.urlFrontend()),
         });
@@ -221,16 +219,13 @@ export class VencimientosService {
     }
   }
 
-  /** Admin y contables activos con email. */
-  private async destinatarios(): Promise<string[]> {
-    return [
-      ...new Set(
-        (await this.colaboradores.find())
-          .filter((c) => c.active && (c.roles.includes(UserRole.ADMIN) || c.roles.includes(UserRole.CONTABLE)))
-          .map((c) => c.workEmail ?? c.personalEmail)
-          .filter((email): email is string => !!email),
+  /** Admin y contables activos: un grupo por persona, con sus dos mails (empresa y personal). */
+  private async destinatarios(): Promise<string[][]> {
+    return mailsPorColaborador(
+      (await this.colaboradores.find()).filter(
+        (c) => c.active && (c.roles.includes(UserRole.ADMIN) || c.roles.includes(UserRole.CONTABLE)),
       ),
-    ];
+    );
   }
 
   /** Dónde está el panel, para los links del email. */

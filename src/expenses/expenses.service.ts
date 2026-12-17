@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { EntityManager, In, Repository } from 'typeorm';
+import { enviarAUnoPorUno, mailsPorColaborador } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
   ClientEntity,
@@ -373,12 +374,12 @@ export class ExpensesService {
   // el frontend para listas cortas como esta) en vez de armar un WHERE con el
   // operador @> a mano. Mismos roles que pueden ver/gestionar Gastos (ver @Roles
   // en ExpensesController): admin + contable, no solo admin.
-  private async resolveWatcherEmails(): Promise<string[]> {
+  private async resolveWatcherEmails(): Promise<string[][]> {
     const collaborators = await this.collaboratorRepository.find();
     const watchers = collaborators.filter(
       (collaborator) => collaborator.roles.includes(UserRole.ADMIN) || collaborator.roles.includes(UserRole.CONTABLE),
     );
-    return [...new Set(watchers.map((watcher) => watcher.workEmail ?? watcher.personalEmail).filter((email): email is string => !!email))];
+    return mailsPorColaborador(watchers);
   }
 
   private async resolveProjectNames(projectIds: string[]): Promise<string[]> {
@@ -419,7 +420,7 @@ export class ExpensesService {
       ];
       const html = buildExpenseNotificationHtml(action, rows);
 
-      await this.resendService.send({ to: recipients, subject, html });
+      await enviarAUnoPorUno(this.resendService, recipients, { subject, html });
     } catch (error) {
       this.logger.error(`No se pudo notificar el gasto ${expense.id} por email: ${(error as Error).message}`);
     }
@@ -457,7 +458,7 @@ export class ExpensesService {
       ];
       const html = buildExpenseNotificationHtml('creado', rows);
 
-      await this.resendService.send({ to: recipients, subject, html });
+      await enviarAUnoPorUno(this.resendService, recipients, { subject, html });
     } catch (error) {
       this.logger.error(`No se pudieron notificar las cuotas de "${dto.description}" por email: ${(error as Error).message}`);
     }
