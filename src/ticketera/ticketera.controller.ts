@@ -26,8 +26,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { TAMANIO_MAXIMO_IMAGEN } from '../documentos/documentos';
 import { TAMANIO_MAXIMO_ADJUNTO, contentDisposition } from './ticketera';
 import {
-  ROLES_MIEMBROS,
-  ROLES_TODOS,
+  ROLES_HABILITADOS,
   TicketeraService,
   type DatosTicket,
 } from './ticketera.service';
@@ -38,7 +37,8 @@ type Usuario = AuthenticatedRequest['user'];
 // todos los proyectos; colaboradores y PM en los proyectos donde están asignados. Borra un
 // ticket solo admin o quien lo creó. Distinto del módulo `tickets` (mesa de ayuda a clientes).
 @UseGuards(FirebaseAuthGuard, RolesGuard)
-@Roles(...ROLES_TODOS, ...ROLES_MIEMBROS)
+// Por ahora solo admin: ver ROLES_HABILITADOS.
+@Roles(...ROLES_HABILITADOS)
 @Controller('ticketera')
 export class TicketeraController {
   constructor(private readonly ticketera: TicketeraService) {}

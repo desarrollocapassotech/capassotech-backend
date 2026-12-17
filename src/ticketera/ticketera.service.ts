@@ -72,6 +72,12 @@ export const ROLES_TODOS = [
 /** Ven y trabajan los tickets de los proyectos donde están asignados. */
 export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
 
+/**
+ * Roles que hoy pueden entrar a Tickets. Por ahora solo admin (pedido de Elías, 12-2026); para
+ * abrirla al resto, volver a `[...ROLES_TODOS, ...ROLES_MIEMBROS]` (y ROLES_TICKETS en el front).
+ */
+export const ROLES_HABILITADOS: UserRole[] = [UserRole.ADMIN];
+
 export interface Autor {
   uid: string;
   email: string;
@@ -538,6 +544,9 @@ export class TicketeraService {
       esAdmin: roles.includes(UserRole.ADMIN),
       colaboradorId: colaborador?.id ?? null,
     };
+    if (!roles.some((r) => ROLES_HABILITADOS.includes(r))) {
+      throw new ForbiddenException('No tenés acceso a los tickets.');
+    }
     if (roles.some((r) => ROLES_TODOS.includes(r)))
       return { ...base, proyectos: null };
     if (!roles.some((r) => ROLES_MIEMBROS.includes(r))) {
