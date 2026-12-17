@@ -20,10 +20,12 @@ import {
   ClientEntity,
   CollaboratorEntity,
   ProjectCollaboratorEntity,
+  ProjectDocumentEditEntity,
   ProjectDocumentEntity,
   ProjectDocumentShareEntity,
   ProjectEntity,
   UserRole,
+  type CambioDocumento,
 } from '../database/entities';
 import { avisosDeEdicion, type Interesado } from './aviso-edicion';
 import {
@@ -118,6 +120,18 @@ interface Visibilidad {
   compartidos: Set<string>;
 }
 
+/** Una entrada del historial de un documento. */
+export interface EdicionDocumento {
+  id: string;
+  quien: string;
+  fecha: Date;
+  /** Qué cambió; 'creado' es la creación del documento. */
+  cambios: Array<CambioDocumento | 'creado'>;
+}
+
+/** Cuántas ediciones muestra el historial, de la más nueva a la más vieja. */
+const MAXIMO_HISTORIAL = 100;
+
 /** Lo único que ve quien abre el enlace público. */
 export interface DocumentoPublico {
   /** Para que alguien con sesión pueda abrirlo en el tracker; sin sesión no da acceso a nada. */
@@ -144,6 +158,8 @@ export class DocumentosService {
     private readonly clientes: Repository<ClientEntity>,
     @InjectRepository(ProjectDocumentShareEntity)
     private readonly accesos: Repository<ProjectDocumentShareEntity>,
+    @InjectRepository(ProjectDocumentEditEntity)
+    private readonly ediciones: Repository<ProjectDocumentEditEntity>,
     private readonly auth: AuthService,
     private readonly correo: ResendService,
     private readonly config: ConfigService,
@@ -216,7 +232,11 @@ export class DocumentosService {
   ): Promise<DetalleDocumento> {
     const { d, roles, visible } = await this.paraEditar(id, autor);
     const perfil = await this.auth.getProfile(autor.uid, autor.email);
-    const antes = { title: d.title, contentHtml: d.contentHtml };
+    const antes = {
+      title: d.title,
+      contentHtml: d.contentHtml,
+      projectId: d.projectId,
+    };
 
     if (datos.title !== undefined) d.title = this.titulo(datos.title);
     if (datos.projectId !== undefined && datos.projectId !== d.projectId) {
@@ -234,6 +254,12 @@ export class DocumentosService {
     }
     d.updatedByName = perfil.name || autor.email;
     const guardado = await this.documentos.save(d);
+    const cambios: CambioDocumento[] = [];
+    if (guardado.title !== antes.title) cambios.push('titulo');
+    if (guardado.contentHtml !== antes.contentHtml) cambios.push('contenido');
+    if (guardado.projectId !== antes.projectId) cambios.push('proyecto');
+    if (cambios.length)
+      await this.anotarEdicion(guardado.id, autor, d.updatedByName, cambios);
     // Solo cuenta como edición si cambió el título o el contenido (mover de proyecto no avisa).
     // El aviso no frena la respuesta: si falla, el documento ya quedó guardado.
     if (
@@ -243,6 +269,73 @@ export class DocumentosService {
       void this.avisarEdicion(guardado, autor, d.updatedByName);
     }
     return this.conContenido(guardado, autor.uid, roles, visible);
+  }
+
+  /** Guarda la edición en el historial. Si falla (por ejemplo, sin la migración), no frena el guardado. */
+  private async anotarEdicion(
+    documentId: string,
+    autor: Autor,
+    quien: string,
+    cambios: CambioDocumento[],
+  ): Promise<void> {
+    try {
+      await this.ediciones.insert({
+        id: randomUUID(),
+        documentId,
+        userId: autor.uid,
+        userName: quien,
+        changes: cambios,
+      });
+    } catch (e) {
+      this.logger.warn(
+        `No se pudo anotar la edición del documento ${documentId}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  /**
+   * Historial de ediciones, de la más nueva a la más vieja, con la creación al final. Los
+   * documentos editados antes de que existiera el historial muestran al menos la última edición.
+   */
+  async historial(id: string, autor: Autor): Promise<EdicionDocumento[]> {
+    const { d } = await this.paraLeer(id, autor);
+    let filas: ProjectDocumentEditEntity[] = [];
+    try {
+      filas = await this.ediciones.find({
+        where: { documentId: d.id },
+        order: { createdAt: 'DESC' },
+        take: MAXIMO_HISTORIAL,
+      });
+    } catch (e) {
+      this.logger.warn(
+        `No se pudo leer el historial del documento ${d.id}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    const lista: EdicionDocumento[] = filas.map((f) => ({
+      id: f.id,
+      quien: f.userName,
+      fecha: f.createdAt,
+      cambios: f.changes,
+    }));
+    const editadoDespues =
+      d.updatedByName && d.updatedAt.getTime() - d.createdAt.getTime() > 1000;
+    if (lista.length === 0 && editadoDespues) {
+      lista.push({
+        id: `${d.id}-ultima`,
+        quien: d.updatedByName as string,
+        fecha: d.updatedAt,
+        cambios: [],
+      });
+    }
+    if (lista.length < MAXIMO_HISTORIAL) {
+      lista.push({
+        id: `${d.id}-creado`,
+        quien: d.createdByName,
+        fecha: d.createdAt,
+        cambios: ['creado'],
+      });
+    }
+    return lista;
   }
 
   /** Avisa por mail al creador y a los compartidos que alguien editó el documento. */
