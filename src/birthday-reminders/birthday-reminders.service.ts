@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { mailsDeColaboradores } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import { BirthdayReminderEntity, CollaboratorEntity, UserRole } from '../database/entities';
 import { birthdayReminderSubject, buildBirthdayReminderHtml } from './birthday-reminder-notification.template';
@@ -60,14 +61,7 @@ export class BirthdayRemindersService {
         if (!(REMINDER_DAYS_BEFORE as readonly number[]).includes(daysUntil)) continue;
 
         // El cumpleañero no recibe su propio aviso aunque sea admin o contable.
-        const recipients = [
-          ...new Set(
-            watchers
-              .filter((watcher) => watcher.id !== collaborator.id)
-              .map((watcher) => watcher.workEmail ?? watcher.personalEmail)
-              .filter((email): email is string => !!email),
-          ),
-        ];
+        const recipients = mailsDeColaboradores(watchers.filter((watcher) => watcher.id !== collaborator.id));
         if (recipients.length === 0) {
           this.logger.warn(`Cumpleaños de ${collaborator.name}: no hay admin ni contable con email configurado; se omite el aviso.`);
           continue;

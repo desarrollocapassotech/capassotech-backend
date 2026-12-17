@@ -3,7 +3,11 @@ import {
   Injectable,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { mailsDeColaborador, sinRepetir } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
+import { CollaboratorEntity } from '../database/entities';
 import { CollaboratorReceiptAcknowledgementService } from './collaborator-receipt-acknowledgement.service';
 import {
   buildCollaboratorReceiptEmailHtml,
@@ -19,6 +23,8 @@ export class CollaboratorReceiptSenderService {
     private readonly receipts: CollaboratorReceiptService,
     private readonly resendService: ResendService,
     private readonly acknowledgementService: CollaboratorReceiptAcknowledgementService,
+    @InjectRepository(CollaboratorEntity)
+    private readonly collaborators: Repository<CollaboratorEntity>,
   ) {}
 
   async send(
@@ -39,14 +45,23 @@ export class CollaboratorReceiptSenderService {
       to,
       body.receipt,
     );
-    // Sin repetir en copia a quien ya es el destinatario.
+    // Además del mail elegido, le llega a los dos mails del colaborador (empresa y personal).
+    const collaborator = await this.collaborators.findOneBy({
+      id: collaboratorId,
+    });
+    const recipients = sinRepetir([
+      to,
+      ...(collaborator ? mailsDeColaborador(collaborator) : []),
+    ]);
+    // Sin repetir en copia a quien ya es destinatario.
     const cc = RECEIPT_CC_EMAILS.filter(
-      (email) => email.toLowerCase() !== to.toLowerCase(),
+      (email) =>
+        !recipients.some((r) => r.toLowerCase() === email.toLowerCase()),
     );
     let sent = false;
     try {
       sent = await this.resendService.send({
-        to: [to],
+        to: recipients,
         cc: cc.length ? cc : undefined,
         subject: `Recibo de pago - ${body.receipt.monthYear}`,
         html: buildCollaboratorReceiptEmailHtml(

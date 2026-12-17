@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { mailsDeColaboradores } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
   CcDueReminderEntity,
@@ -221,16 +222,13 @@ export class VencimientosService {
     }
   }
 
-  /** Admin y contables activos con email. */
+  /** Admin y contables activos, a sus dos mails (empresa y personal). */
   private async destinatarios(): Promise<string[]> {
-    return [
-      ...new Set(
-        (await this.colaboradores.find())
-          .filter((c) => c.active && (c.roles.includes(UserRole.ADMIN) || c.roles.includes(UserRole.CONTABLE)))
-          .map((c) => c.workEmail ?? c.personalEmail)
-          .filter((email): email is string => !!email),
+    return mailsDeColaboradores(
+      (await this.colaboradores.find()).filter(
+        (c) => c.active && (c.roles.includes(UserRole.ADMIN) || c.roles.includes(UserRole.CONTABLE)),
       ),
-    ];
+    );
   }
 
   /** Dónde está el panel, para los links del email. */

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { EntityManager, In, Repository } from 'typeorm';
+import { mailsDeColaboradores } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
   ClientEntity,
@@ -378,7 +379,7 @@ export class ExpensesService {
     const watchers = collaborators.filter(
       (collaborator) => collaborator.roles.includes(UserRole.ADMIN) || collaborator.roles.includes(UserRole.CONTABLE),
     );
-    return [...new Set(watchers.map((watcher) => watcher.workEmail ?? watcher.personalEmail).filter((email): email is string => !!email))];
+    return mailsDeColaboradores(watchers);
   }
 
   private async resolveProjectNames(projectIds: string[]): Promise<string[]> {
