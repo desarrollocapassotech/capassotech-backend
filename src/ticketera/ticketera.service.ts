@@ -45,6 +45,7 @@ import {
   NOMBRE_PRIORIDAD,
   TAMANIO_MAXIMO_ADJUNTO,
   TAMANIO_MAXIMO_COMENTARIO,
+  CLAVE_VALIDA,
   codigoDe,
   esEstado,
   esPrioridad,
@@ -53,7 +54,7 @@ import {
   fechaValida,
   interesados,
   nombreDeArchivo,
-  numeroDeCodigo,
+  normalizarCodigo,
   ponerMenciones,
   posicionValida,
   separarMenciones,
@@ -219,7 +220,7 @@ export class TicketeraService {
     }
     const lista = await this.tickets.find({
       where,
-      order: { position: 'ASC', numero: 'DESC' },
+      order: { position: 'ASC', createdAt: 'DESC' },
     });
     return this.resumenes(lista);
   }
@@ -230,18 +231,18 @@ export class TicketeraService {
     return this.armarDetalle(t, a);
   }
 
-  /** Para Registrar horas: con el código (TK-12) completa proyecto y título. */
+  /** Para Registrar horas: con el código (VTO-12) completa proyecto y título. */
   async porCodigo(codigo: string, autor: Autor) {
-    const numero = numeroDeCodigo(codigo);
-    if (!numero) throw new NotFoundException('Tarea no encontrada.');
+    const normalizado = normalizarCodigo(codigo);
+    if (!normalizado) throw new NotFoundException('Tarea no encontrada.');
     const a = await this.acceso(autor);
-    const t = await this.tickets.findOneBy({ numero });
+    const t = await this.tickets.findOneBy({ codigo: normalizado });
     if (!t || !this.puedeVer(a, t.projectId)) {
       throw new NotFoundException('Tarea no encontrada.');
     }
     return {
       id: t.id,
-      codigo: codigoDe(t.numero),
+      codigo: t.codigo,
       projectId: t.projectId,
       title: t.title,
     };
@@ -296,12 +297,43 @@ export class TicketeraService {
     t.createdByUid = a.uid;
     t.createdByName = a.nombre;
     t.updatedByName = null;
-    await this.tickets.insert(t);
+    await this.insertarConCodigo(t);
     const guardado = await this.cargar(t.id, a);
     if (guardado.assigneeId && guardado.assigneeId !== a.colaboradorId) {
       this.avisar(() => this.avisarAsignacion(guardado, a));
     }
     return this.armarDetalle(guardado, a);
+  }
+
+  /**
+   * Le pone el código (<clave del proyecto>-<número>) y la guarda. El número sigue al mayor ya
+   * usado con esa clave, en Tareas o en horas cargadas (las tareas de Jira): así una tarea nueva
+   * nunca repite un código que ya tiene horas. Un candado por clave evita dos iguales a la vez.
+   */
+  private async insertarConCodigo(t: ProjectTicketEntity) {
+    const p = await this.proyectos.findOneBy({ id: t.projectId });
+    const clave = p?.ticketKey ?? null;
+    if (!clave || !CLAVE_VALIDA.test(clave)) {
+      throw new BadRequestException(
+        'El proyecto no tiene clave de tareas (como VTO o FAK). Cargala en el proyecto y probá de nuevo.',
+      );
+    }
+    await this.tickets.manager.transaction(async (m) => {
+      await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `ticketera:${clave}`,
+      ]);
+      const [fila] = await m.query<Array<{ maximo: number | null }>>(
+        `SELECT GREATEST(
+            (SELECT max(numero) FROM tracker.project_tickets WHERE codigo LIKE $1 || '-%'),
+            (SELECT max((substring(upper(trim(task_id)) FROM '^' || $1 || '-([0-9]{1,9})$'))::int)
+               FROM tracker.time_entries WHERE upper(trim(task_id)) LIKE $1 || '-%')
+          )::int AS maximo`,
+        [clave],
+      );
+      t.numero = (Number(fila?.maximo) || 0) + 1;
+      t.codigo = codigoDe(clave, t.numero);
+      await m.getRepository(ProjectTicketEntity).insert(t);
+    });
   }
 
   async editar(
@@ -729,7 +761,7 @@ export class TicketeraService {
     ]);
     const nombre = new Map(nombres.map((c) => [c.id, c.name]));
     return lista.map((t) => {
-      const codigo = codigoDe(t.numero);
+      const codigo = t.codigo;
       return {
         id: t.id,
         codigo,
@@ -758,7 +790,7 @@ export class TicketeraService {
   private async horasDe(
     lista: ProjectTicketEntity[],
   ): Promise<Map<string, number>> {
-    const codigos = [...new Set(lista.map((t) => codigoDe(t.numero)))];
+    const codigos = [...new Set(lista.map((t) => t.codigo))];
     const proyectos = [...new Set(lista.map((t) => t.projectId))];
     type Fila = { projectId: string; codigo: string; horas: number };
     const filas = await this.tickets.manager
@@ -825,7 +857,7 @@ export class TicketeraService {
              FROM tracker.time_entries
             WHERE upper(trim(task_id)) = $1 AND project_id = $2
             GROUP BY 1 ORDER BY 2 DESC`,
-          [codigoDe(t.numero), t.projectId],
+          [t.codigo, t.projectId],
         )
         .catch(() => [] as Array<{ nombre: string; horas: number }>),
     ]);
@@ -903,7 +935,7 @@ export class TicketeraService {
   private async datosAviso(t: ProjectTicketEntity): Promise<DatosAviso> {
     const p = await this.proyectos.findOneBy({ id: t.projectId });
     return {
-      codigo: codigoDe(t.numero),
+      codigo: t.codigo,
       titulo: t.title,
       proyecto: p?.name ?? 'su proyecto',
       enlace: `${this.urlFrontend()}/tareas/${t.id}`,

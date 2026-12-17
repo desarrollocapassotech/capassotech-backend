@@ -23,8 +23,16 @@ export class ProjectTicketEntity {
   @PrimaryColumn({ type: 'text' })
   id: string;
 
-  /** Número correlativo global: el código del ticket es TK-<numero>. Lo pone la base. */
-  @Column({ type: 'int', insert: false, update: false })
+  /**
+   * Código de la tarea (VTO-123): la clave del proyecto al crearla y su número. No cambia aunque la
+   * tarea se mueva de proyecto o cambie la clave, porque las horas se cargan con este código.
+   * Las primeras tareas quedaron como TK-<número>.
+   */
+  @Column({ type: 'text' })
+  codigo: string;
+
+  /** El número del código. */
+  @Column({ type: 'int' })
   numero: number;
 
   @Column({ name: 'project_id', type: 'text' })

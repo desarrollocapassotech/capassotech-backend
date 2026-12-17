@@ -168,6 +168,7 @@ export class ProjectsService {
         billableConfig: normalizeBillableConfig(dto.billableConfig),
         jiraConnectionKey: dto.jiraConnectionKey ?? null,
         jiraIds: dto.jiraIds ?? [],
+        ticketKey: this.claveDeTareas(dto.ticketKey),
         billableHoursLimit: dto.billableHoursLimit != null ? String(dto.billableHoursLimit) : null,
       });
 
@@ -199,6 +200,7 @@ export class ProjectsService {
       if (dto.billableConfig !== undefined) existing.billableConfig = normalizeBillableConfig(dto.billableConfig);
       if (dto.jiraConnectionKey !== undefined) existing.jiraConnectionKey = dto.jiraConnectionKey || null;
       if (dto.jiraIds !== undefined) existing.jiraIds = dto.jiraIds;
+      if (dto.ticketKey !== undefined) existing.ticketKey = this.claveDeTareas(dto.ticketKey);
       if (dto.billableHoursLimit !== undefined) {
         existing.billableHoursLimit = dto.billableHoursLimit == null ? null : String(dto.billableHoursLimit);
       }
@@ -351,8 +353,25 @@ export class ProjectsService {
       if (this.isForeignKeyViolation(error)) {
         throw new BadRequestException(`No se pudo ${action} el proyecto: el cliente asignado no existe.`);
       }
+      if ((error as { code?: string } | null)?.code === '23505' && project.ticketKey) {
+        throw new BadRequestException(`La clave de tareas ${project.ticketKey} ya la usa otro proyecto.`);
+      }
       throw error;
     }
+  }
+
+  /** Clave de tareas en mayúsculas (VTO, FAK, PR); vacía o null, sin clave. */
+  private claveDeTareas(valor: unknown): string | null {
+    if (valor === undefined || valor === null) return null;
+    if (typeof valor !== 'string') throw new BadRequestException('La clave de tareas no es válida.');
+    const clave = valor.trim().toUpperCase();
+    if (!clave) return null;
+    if (!/^[A-Z][A-Z0-9]{0,9}$/.test(clave)) {
+      throw new BadRequestException(
+        'La clave de tareas va en letras y números, empieza con letra y tiene hasta 10 (ej: VTO).',
+      );
+    }
+    return clave;
   }
 
   private isForeignKeyViolation(error: unknown): boolean {
