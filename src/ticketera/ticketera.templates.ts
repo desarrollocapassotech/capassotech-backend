@@ -1,3 +1,4 @@
+import type { TipoTicket } from '../database/entities/project-ticket.entity';
 import {
   buildEmailRowsTable,
   buildEmailShell,
@@ -20,11 +21,16 @@ export interface DatosAviso {
   titulo: string;
   proyecto: string;
   enlace: string;
+  tipo: TipoTicket;
 }
 
 const encabezado = (d: DatosAviso) => `${d.codigo} · ${d.titulo}`;
+/** "esta tarea" o "este bug". */
+const esta = (d: DatosAviso) => (d.tipo === 'bug' ? 'este bug' : 'esta tarea');
+const abrir = (d: DatosAviso) =>
+  d.tipo === 'bug' ? 'Abrir el bug' : 'Abrir la tarea';
 
-/** A quien le asignan un ticket. */
+/** A quien le asignan una tarea. */
 export function correoDeAsignacion(
   d: DatosAviso & {
     quien: string;
@@ -35,15 +41,16 @@ export function correoDeAsignacion(
 ): string {
   const filas: [string, string][] = [
     ['Proyecto', d.proyecto],
+    ['Tipo', d.tipo === 'bug' ? 'Bug' : 'Tarea'],
     ['Estado', d.estado],
     ['Prioridad', d.prioridad],
   ];
   if (d.vence) filas.push(['Fecha límite', d.vence]);
   return buildEmailShell({
-    eyebrow: 'Tickets',
+    eyebrow: 'Tareas',
     title: encabezado(d),
-    intro: `${d.quien} te asignó este ticket.`,
-    bodyHtml: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${buildEmailRowsTable(filas)}</table>${boton(d.enlace, 'Abrir el ticket')}`,
+    intro: `${d.quien} te asignó ${esta(d)}.`,
+    bodyHtml: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${buildEmailRowsTable(filas)}</table>${boton(d.enlace, abrir(d))}`,
   });
 }
 
@@ -55,22 +62,22 @@ export function correoDeComentario(
     ? `<p style="margin:0 0 4px; padding:12px 16px; background:#f9fafb; border-left:3px solid #d1d5db; font-size:14px; color:#374151; white-space:pre-line;">${escapeHtml(d.texto)}</p>`
     : '';
   return buildEmailShell({
-    eyebrow: 'Tickets',
+    eyebrow: 'Tareas',
     title: encabezado(d),
-    intro: `${d.quien} comentó en este ticket de ${d.proyecto}.`,
+    intro: `${d.quien} comentó en ${esta(d)} de ${d.proyecto}.`,
     bodyHtml: `${texto}${boton(d.enlace, 'Ver el comentario')}`,
   });
 }
 
-/** Al responsable y a quien lo creó, cuando el ticket cambia de estado. */
+/** Al responsable y a quien la creó, cuando la tarea cambia de estado. */
 export function correoDeCambioDeEstado(
   d: DatosAviso & { quien: string; antes: string; ahora: string },
 ): string {
   return buildEmailShell({
-    eyebrow: 'Tickets',
+    eyebrow: 'Tareas',
     title: encabezado(d),
-    intro: `${d.quien} pasó este ticket de ${d.proyecto} de ${d.antes} a ${d.ahora}.`,
-    bodyHtml: boton(d.enlace, 'Abrir el ticket'),
+    intro: `${d.quien} pasó ${esta(d)} de ${d.proyecto} de ${d.antes} a ${d.ahora}.`,
+    bodyHtml: boton(d.enlace, abrir(d)),
   });
 }
 

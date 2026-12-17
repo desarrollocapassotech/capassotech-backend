@@ -7,12 +7,13 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-// Ticketera interna (sección Tickets del tracker): tareas de cada proyecto con estado,
+// Ticketera interna (sección Tareas del tracker): tareas de cada proyecto con estado,
 // prioridad y responsable, al estilo Jira. No confundir con tracker.tickets, que es la mesa de
 // soporte para clientes (módulo tickets/).
 
 export type EstadoTicket = 'por_hacer' | 'en_curso' | 'en_revision' | 'hecho';
 export type PrioridadTicket = 'baja' | 'media' | 'alta' | 'urgente';
+export type TipoTicket = 'tarea' | 'bug';
 
 // tracker.project_tickets
 @Entity({ name: 'project_tickets', schema: 'tracker' })
@@ -35,6 +36,10 @@ export class ProjectTicketEntity {
   /** HTML ya saneado (mismo editor y mismas reglas que Documentos). */
   @Column({ name: 'description_html', type: 'text', default: '' })
   descriptionHtml: string;
+
+  /** Tarea o bug. */
+  @Column({ type: 'text', default: 'tarea' })
+  type: TipoTicket;
 
   @Column({ type: 'text', default: 'por_hacer' })
   status: EstadoTicket;
