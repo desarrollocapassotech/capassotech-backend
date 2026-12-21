@@ -76,6 +76,10 @@ export const ROLES_TODOS = [
   UserRole.ANALISTA_FUNCIONAL,
   UserRole.QA_TESTER,
 ];
+/** Cargan horas: pueden buscar una tarea por su código aunque no entren a Tareas. */
+export const ROLES_INTERNOS = Object.values(UserRole).filter(
+  (r) => r !== UserRole.CLIENT,
+);
 /** Ven y trabajan los tickets de los proyectos donde están asignados. */
 export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
 
@@ -105,6 +109,8 @@ export interface DatosTicket {
   priority?: unknown;
   assigneeId?: unknown;
   dueDate?: unknown;
+  /** Horas estimadas; null para sacarlas. */
+  estimatedHours?: unknown;
   position?: unknown;
   /** Columna del tablero (define el estado). */
   columnId?: unknown;
@@ -126,6 +132,8 @@ export interface ResumenTicket {
   assigneeId: string | null;
   assigneeName: string | null;
   dueDate: string | null;
+  /** Horas estimadas (null: sin estimar). */
+  estimatedHours: number | null;
   position: number;
   columnId: string | null;
   /** Nombre de la columna del tablero donde está (su estado). */
@@ -255,20 +263,22 @@ export class TicketeraService {
     return this.armarDetalle(t, a);
   }
 
-  /** Para Registrar horas: con el código (VTO-12) completa proyecto y título. */
-  async porCodigo(codigo: string, autor: Autor) {
+  /**
+   * Para Registrar horas: con el código (VTO-12) completa proyecto, título y horas estimadas.
+   * Lo usa cualquier usuario interno (el controller deja afuera a los clientes), entre o no a Tareas.
+   */
+  async porCodigo(codigo: string) {
     const normalizado = normalizarCodigo(codigo);
     if (!normalizado) throw new NotFoundException('Tarea no encontrada.');
-    const a = await this.acceso(autor);
     const t = await this.tickets.findOneBy({ codigo: normalizado });
-    if (!t || !this.puedeVer(a, t.projectId)) {
-      throw new NotFoundException('Tarea no encontrada.');
-    }
+    if (!t) throw new NotFoundException('Tarea no encontrada.');
     return {
       id: t.id,
       codigo: t.codigo,
       projectId: t.projectId,
       title: t.title,
+      estimatedHours:
+        t.estimatedHours == null ? null : Number(t.estimatedHours),
     };
   }
 
@@ -327,6 +337,7 @@ export class TicketeraService {
       datos.priority === undefined ? 'media' : this.prioridad(datos.priority);
     t.assigneeId = await this.responsable(datos.assigneeId ?? null);
     t.dueDate = this.fecha(datos.dueDate) ?? null;
+    t.estimatedHours = this.estimadas(datos.estimatedHours) ?? null;
     t.position = await this.tablero.finDeColumna(col.id);
     t.createdByUid = a.uid;
     t.createdByName = a.nombre;
@@ -364,7 +375,8 @@ export class TicketeraService {
           )::int AS maximo`,
         [clave],
       );
-      t.numero = (Number(fila?.maximo) || 0) + 1;
+      // Sigue al mayor ya usado, pero nunca antes del primer número del proyecto.
+      t.numero = Math.max((Number(fila?.maximo) || 0) + 1, p?.ticketStart ?? 1);
       t.codigo = codigoDe(clave, t.numero);
       await m.getRepository(ProjectTicketEntity).insert(t);
     });
@@ -415,6 +427,11 @@ export class TicketeraService {
     const fecha = this.fecha(datos.dueDate);
     if (fecha !== undefined) {
       t.dueDate = fecha;
+      cambio = true;
+    }
+    const estimadas = this.estimadas(datos.estimatedHours);
+    if (estimadas !== undefined) {
+      t.estimatedHours = estimadas;
       cambio = true;
     }
     // Columna: la pedida; si solo vino el estado, la primera de esa categoría (si cambió).
@@ -784,6 +801,20 @@ export class TicketeraService {
     return r.fecha;
   }
 
+  /** Horas estimadas: un número de 0 a 10000 (hasta 2 decimales), null para sacarlas. */
+  private estimadas(valor: unknown): string | null | undefined {
+    if (valor === undefined) return undefined;
+    if (valor === null || valor === '') return null;
+    const n =
+      typeof valor === 'string' ? Number(valor.replace(',', '.')) : valor;
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 10000) {
+      throw new BadRequestException(
+        'Las horas estimadas tienen que ser un número entre 0 y 10000.',
+      );
+    }
+    return (Math.round(n * 100) / 100).toFixed(2);
+  }
+
   private async responsable(valor: unknown): Promise<string | null> {
     if (valor === null || valor === '') return null;
     if (typeof valor !== 'string')
@@ -836,6 +867,8 @@ export class TicketeraService {
         assigneeId: t.assigneeId,
         assigneeName: t.assigneeId ? (nombre.get(t.assigneeId) ?? null) : null,
         dueDate: t.dueDate,
+        estimatedHours:
+          t.estimatedHours == null ? null : Number(t.estimatedHours),
         position: Number(t.position),
         columnId: t.columnId,
         columnName: t.columnId ? (nombreColumna.get(t.columnId) ?? null) : null,

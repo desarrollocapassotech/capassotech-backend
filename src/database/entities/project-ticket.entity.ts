@@ -59,6 +59,16 @@ export class ProjectTicketEntity {
   @Column({ name: 'assignee_id', type: 'text', nullable: true })
   assigneeId: string | null;
 
+  /** Horas estimadas (null: sin estimar). Se ven al cargar horas con el código de la tarea. */
+  @Column({
+    name: 'estimated_hours',
+    type: 'numeric',
+    precision: 8,
+    scale: 2,
+    nullable: true,
+  })
+  estimatedHours: string | null;
+
   /** Fecha límite (día calendario). */
   @Column({ name: 'due_date', type: 'date', nullable: true })
   dueDate: string | null;

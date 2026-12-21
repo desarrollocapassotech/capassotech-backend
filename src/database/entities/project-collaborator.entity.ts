@@ -11,6 +11,10 @@ export class ProjectCollaboratorEntity {
   @PrimaryColumn({ name: 'collaborator_id', type: 'text' })
   collaboratorId: string;
 
-  @PrimaryColumn({ type: 'enum', enum: ProjectCollaboratorRole, enumName: 'project_collaborator_role' })
+  @PrimaryColumn({
+    type: 'enum',
+    enum: ProjectCollaboratorRole,
+    enumName: 'project_collaborator_role',
+  })
   role: ProjectCollaboratorRole;
 }

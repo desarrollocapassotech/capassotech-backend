@@ -14,6 +14,8 @@ export interface CreateProjectDto {
   jiraIds?: string[];
   /** Clave de las tareas (VTO): mayúsculas y números, empieza con letra. Vacía: sin clave. */
   ticketKey?: string | null;
+  /** Primer número de las tareas nuevas; null: desde 1. */
+  ticketStart?: number | null;
   billableHoursLimit?: number | null;
   managerIds?: string[];
   teamMemberIds?: string[];
