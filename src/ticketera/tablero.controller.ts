@@ -131,10 +131,12 @@ export class TableroController {
     @CurrentUser() u: Usuario,
     @Body() body: { moverA?: unknown },
   ) {
+    const a = await this.ticketera.acceso(u);
     return this.tablero.completarSprint(
       id,
       body?.moverA,
-      await this.permiso(u),
+      (projectId) => this.ticketera.puedeVer(a, projectId),
+      (projectId) => this.ticketera.puedeCompletarSprint(a, projectId),
     );
   }
 
