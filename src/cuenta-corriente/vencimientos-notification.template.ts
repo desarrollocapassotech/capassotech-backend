@@ -11,7 +11,7 @@ export interface CargoQueVence {
   moneda: CcMoneda;
 }
 
-/** Cargo con saldo pendiente, para el resumen semanal: con su vencimiento (si tiene) y si ya venció. */
+/** Cargo con saldo pendiente: con su vencimiento (si tiene) y si ya venció. */
 export interface CargoPendiente extends CargoQueVence {
   vencimiento: string | null;
   vencido: boolean;
@@ -46,11 +46,9 @@ export function vencimientosSubject(cargos: CargoQueVence[]): string {
   return `Hoy ${cargos.length === 1 ? 'vence' : 'vencen'} ${cobrosYPagos(cargos)} de la cuenta corriente`;
 }
 
-export function pendientesSubject(cargos: CargoPendiente[]): string {
-  const vencidos = cargos.filter((c) => c.vencido).length;
-  return `Saldos pendientes: ${cobrosYPagos(cargos)}${
-    vencidos ? ` (${vencidos} ${vencidos === 1 ? 'vencido' : 'vencidos'})` : ''
-  }`;
+/** "Saldos vencidos: 3 cobros y 1 pago". */
+export function vencidosSubject(cargos: CargoPendiente[]): string {
+  return `Saldos vencidos: ${cobrosYPagos(cargos)}`;
 }
 
 /** Pantalla Cuenta corriente; con `cuentaId`, abierta en esa cuenta (los mismos parámetros que usa la pantalla). */
@@ -152,18 +150,14 @@ function tablaPendientes(titulo: string, cargos: CargoPendiente[], urlBase: stri
   </table>`;
 }
 
-/** Resumen semanal: todos los cargos con saldo pendiente, vencidos o no (los vencidos primero). */
-export function buildPendientesHtml(fecha: string, cargos: CargoPendiente[], urlBase: string): string {
+/** Resumen semanal: solo los cargos vencidos que siguen con saldo pendiente, del más viejo al más nuevo. */
+export function buildVencidosHtml(fecha: string, cargos: CargoPendiente[], urlBase: string): string {
   const soloColaboradores = cargos.every((c) => c.side === 'colaborador');
-  const vencidos = cargos.filter((c) => c.vencido).length;
   return buildEmailShell({
     eyebrow: 'Resumen semanal',
-    title: 'Saldos pendientes',
+    title: 'Saldos vencidos',
     intro: '',
     bodyHtml:
-      (vencidos
-        ? `<p style="margin:-8px 0 16px; font-size:13px; color:#b91c1c;">En rojo, ${vencidos === 1 ? 'el vencido' : `los ${vencidos} vencidos`}.</p>`
-        : '') +
       tablaPendientes('Cobros a clientes', cargos.filter((c) => c.side === 'cliente'), urlBase, fecha) +
       tablaPendientes('Pagos a colaboradores', cargos.filter((c) => c.side === 'colaborador'), urlBase, fecha) +
       boton(urlCuentaCorriente(urlBase, soloColaboradores ? 'colaborador' : undefined), 'Ver cuenta corriente'),

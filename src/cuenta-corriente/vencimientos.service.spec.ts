@@ -9,7 +9,7 @@ import {
   UserRole,
 } from '../database/entities';
 import { CuentaCorrienteService } from './cuenta-corriente.service';
-import { pendientesSubject, vencimientosSubject } from './vencimientos-notification.template';
+import { vencidosSubject, vencimientosSubject } from './vencimientos-notification.template';
 import { VencimientosService } from './vencimientos.service';
 
 jest.mock('./cuenta-corriente.service', () => ({
@@ -143,20 +143,29 @@ describe('VencimientosService.avisarPendientesSemanal', () => {
   const porVencer = { ...pago, vencimiento: '2026-11-12', vencido: false };
   const sinVencimiento = { ...cobro, id: 'm5', cuenta: 'Vialto', vencimiento: null, vencido: false };
 
-  it('manda un email por persona con lo pendiente de clientes y colaboradores, vencido o no', async () => {
-    const { service, resend, cc } = setup([vencido, sinVencimiento, porVencer] as never);
-    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 3 });
+  it('manda un email por persona solo con lo vencido de clientes y colaboradores', async () => {
+    const pagoVencido = { ...pago, vencimiento: '2026-11-05', vencido: true };
+    const { service, resend, cc } = setup([vencido, sinVencimiento, pagoVencido, porVencer] as never);
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 2 });
     expect(cc.cargosPendientes).toHaveBeenCalledWith('2026-11-09');
     const { to, subject, html } = resend.send.mock.calls[0][0];
     expect(to).toEqual(['admin@capasso.tech']);
     expect(resend.send.mock.calls[1][0].to).toEqual(['contador@mail.com']);
-    expect(subject).toBe('Saldos pendientes: 2 cobros y 1 pago (1 vencido)');
+    expect(subject).toBe('Saldos vencidos: 1 cobro y 1 pago');
     expect(html).toContain('Cobros a clientes');
     expect(html).toContain('Pagos a colaboradores');
-    expect(html).toContain('Saldos pendientes');
+    expect(html).toContain('Saldos vencidos');
     expect(html).toContain('>01/11</td>');
-    expect(html).toContain('>12/11</td>');
-    expect(html).toContain('En rojo, el vencido.');
+    expect(html).toContain('>05/11</td>');
+    expect(html).not.toContain('>12/11</td>');
+    expect(html).not.toContain('Vialto');
+  });
+
+  it('con saldos pendientes pero ninguno vencido no manda nada', async () => {
+    const { service, resend, enviados } = setup([porVencer, sinVencimiento] as never);
+    expect(await service.avisarPendientesSemanal('2026-11-09')).toEqual({ sent: 0 });
+    expect(resend.send).not.toHaveBeenCalled();
+    expect(enviados.size).toBe(0);
   });
 
   it('sin saldos pendientes no manda nada', async () => {
@@ -187,17 +196,16 @@ describe('VencimientosService.avisarPendientesSemanal', () => {
   });
 });
 
-describe('pendientesSubject', () => {
-  it('nombra solo lo que hay y aclara los vencidos', () => {
-    expect(pendientesSubject([{ ...pago, vencimiento: null, vencido: false }])).toBe(
-      'Saldos pendientes: 1 pago',
-    );
+describe('vencidosSubject', () => {
+  it('nombra solo lo que hay', () => {
+    expect(vencidosSubject([{ ...pago, vencido: true }])).toBe('Saldos vencidos: 1 pago');
     expect(
-      pendientesSubject([
+      vencidosSubject([
         { ...cobro, vencido: true },
         { ...cobro, id: 'm6', vencido: true },
+        { ...cobro, id: 'm7', vencido: true },
       ]),
-    ).toBe('Saldos pendientes: 2 cobros (2 vencidos)');
+    ).toBe('Saldos vencidos: 3 cobros');
   });
 });
 
