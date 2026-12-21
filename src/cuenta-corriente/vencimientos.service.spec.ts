@@ -4,6 +4,7 @@ import { ResendService } from '../common/resend.service';
 import {
   CcDueReminderEntity,
   CcPendingDigestSendEntity,
+  CcCashflowAlertEntity,
   CcWithdrawalReminderEntity,
   CollaboratorEntity,
   UserRole,
@@ -59,8 +60,23 @@ function setup(cargos = [cobro, pago], env: Record<string, string> = { CC_DUE_RE
       mesesAvisados.delete(k.month);
     }),
   };
+  const diasFlujo = new Set<string>();
+  const avisosFlujo = {
+    insert: jest.fn(async (k: { sendDate: string }) => {
+      if (diasFlujo.has(k.sendDate)) throw Object.assign(new Error('duplicate'), { code: '23505' });
+      diasFlujo.add(k.sendDate);
+    }),
+    delete: jest.fn(async (k: { sendDate: string }) => {
+      diasFlujo.delete(k.sendDate);
+    }),
+  };
   const colaboradores = { find: jest.fn().mockResolvedValue([admin, contable, dev]) };
   const cc = {
+    flujoDeLosProximosMeses: jest.fn().mockResolvedValue([
+      { mes: '2027-01', ingresos: 9_000_000, egresos: 6_000_000, flujoNeto: 3_000_000 },
+      { mes: '2027-02', ingresos: 4_000_000, egresos: 6_500_000, flujoNeto: -2_500_000 },
+      { mes: '2027-03', ingresos: 8_000_000, egresos: 6_000_000, flujoNeto: 2_000_000 },
+    ]),
     cargosQueVencen: jest.fn().mockResolvedValue(cargos),
     cargosPendientes: jest.fn().mockResolvedValue(cargos),
     resumenParaRetiro: jest.fn(async (mes: string) => ({
@@ -79,13 +95,42 @@ function setup(cargos = [cobro, pago], env: Record<string, string> = { CC_DUE_RE
     avisos as unknown as Repository<CcDueReminderEntity>,
     resumenes as unknown as Repository<CcPendingDigestSendEntity>,
     avisosRetiro as unknown as Repository<CcWithdrawalReminderEntity>,
+    avisosFlujo as unknown as Repository<CcCashflowAlertEntity>,
     colaboradores as unknown as Repository<CollaboratorEntity>,
     cc as unknown as CuentaCorrienteService,
     resend as unknown as ResendService,
     { get: (k: string) => env[k] } as unknown as ConfigService,
   );
-  return { service, resend, cc, reservados, enviados, mesesAvisados };
+  return { service, resend, cc, reservados, enviados, mesesAvisados, diasFlujo };
 }
+
+describe('VencimientosService: flujo de caja negativo', () => {
+  it('avisa a admin y contables si algún mes de los próximos da negativo', async () => {
+    const { service, resend, cc } = setup();
+    expect(await service.avisarFlujoNegativo('2026-12-15')).toEqual({ sent: 1 });
+    expect(cc.flujoDeLosProximosMeses).toHaveBeenCalledWith(3);
+    expect(resend.send).toHaveBeenCalledTimes(2);
+    const { subject, html } = resend.send.mock.calls[0][0];
+    expect(subject).toBe('Flujo de caja negativo en febrero 2027');
+    expect(html).toContain('enero 2027');
+  });
+
+  it('no avisa si todos los meses dan positivo', async () => {
+    const { service, resend, cc } = setup();
+    cc.flujoDeLosProximosMeses.mockResolvedValue([
+      { mes: '2027-01', ingresos: 9, egresos: 6, flujoNeto: 3 },
+    ]);
+    expect(await service.avisarFlujoNegativo('2026-12-15')).toEqual({ sent: 0 });
+    expect(resend.send).not.toHaveBeenCalled();
+  });
+
+  it('no repite el aviso el mismo día', async () => {
+    const { service, resend } = setup();
+    await service.avisarFlujoNegativo('2026-12-15');
+    expect(await service.avisarFlujoNegativo('2026-12-15')).toEqual({ sent: 0 });
+    expect(resend.send).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('VencimientosService', () => {
   it('manda un email por persona (admin y contables) con los cobros y pagos del día', async () => {

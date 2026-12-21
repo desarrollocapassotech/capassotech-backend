@@ -90,7 +90,7 @@ import { cuentaParaPortal } from './portal';
 import { gastoDelMes, partesDelGasto } from '../expenses/gastos';
 import { reciboConfirmado, reciboEnviado } from './unificar-recibos';
 import { flujoDeCaja } from './flujo-de-caja';
-import { proyeccionDeCaja } from './proyeccion-de-caja';
+import { proyeccionDeCaja, sumarMeses } from './proyeccion-de-caja';
 import { resumenDelMes, retiroSugerido } from './retiros';
 import {
   cargoParaRevisar,
@@ -1489,6 +1489,22 @@ export class CuentaCorrienteService {
     const movimientos = await this.movimientos.findBy({ tipo: In(['cargo', 'credito']) });
     const imputaciones = await this.imputaciones.findBy({ reversedAt: IsNull() });
     return proyeccionDeCaja({ mesActual: hoyArgentina().slice(0, 7), hasta }, movimientos, imputaciones);
+  }
+
+  /**
+   * Para el aviso de flujo negativo: ingresos, egresos y flujo neto (en ARS, al TC de cada mes) de los
+   * `cuantos` meses que vienen, con lo proyectado del Flujo de caja (`proyeccionDeCaja`) y los gastos
+   * de cada mes. Mismo cálculo que las columnas proyectadas de `FlujoDeCaja.tsx`.
+   */
+  async flujoDeLosProximosMeses(cuantos: number) {
+    const mesActual = hoyArgentina().slice(0, 7);
+    const meses = Array.from({ length: cuantos }, (_, i) => sumarMeses(mesActual, i + 1));
+    const [proyectado, gastos, tcs] = await Promise.all([
+      this.proyeccionDeCaja(meses[meses.length - 1]),
+      this.gastos.find(),
+      Promise.all(meses.map((m) => this.tipoDeCambio.getUsdRate(m))),
+    ]);
+    return meses.map((mes, i) => resumenDelMes(mes, proyectado, gastos, tcs[i].rate));
   }
 
   /**

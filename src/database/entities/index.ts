@@ -8,6 +8,7 @@ import { CollaboratorEntity } from './collaborator.entity';
 import { CollaboratorProjectRateEntity } from './collaborator-project-rate.entity';
 import { CollaboratorReceiptAcknowledgementEntity } from './collaborator-receipt-acknowledgement.entity';
 import {
+  CcCashflowAlertEntity,
   CcConfigEntity,
   CcDueReminderEntity,
   CcImputationEntity,
@@ -102,6 +103,7 @@ export const entities = [
   CcPendingDigestSendEntity,
   CcOwnerWithdrawalEntity,
   CcWithdrawalReminderEntity,
+  CcCashflowAlertEntity,
   TimeEntryEntity,
   ExpenseEntity,
   ExpenseProjectEntity,

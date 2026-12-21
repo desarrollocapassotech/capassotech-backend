@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { enviarAUnoPorUno, mailsPorColaborador } from '../common/collaborator-emails';
 import { ResendService } from '../common/resend.service';
 import {
+  CcCashflowAlertEntity,
   CcDueReminderEntity,
   CcPendingDigestSendEntity,
   CcWithdrawalReminderEntity,
@@ -16,9 +17,11 @@ import { CuentaCorrienteService, hoyArgentina } from './cuenta-corriente.service
 import { sumarMeses } from './proyeccion-de-caja';
 import { ARRANQUE_SALDO } from './retiros';
 import {
+  buildFlujoNegativoHtml,
   buildRetiroHtml,
   buildVencidosHtml,
   buildVencimientosHtml,
+  flujoNegativoSubject,
   retiroSubject,
   vencidosSubject,
   vencimientosSubject,
@@ -42,12 +45,20 @@ import {
 // El día 1 de cada mes a las 9 sale el recordatorio para cargar el retiro del dueño (su sueldo) del
 // mes que cerró, con el sugerido según el porcentaje fijado, si todavía no se cargó y el mes es de
 // ARRANQUE_SALDO en adelante. cc_withdrawal_reminders evita mandarlo dos veces por mes.
+//
+// Los días 1 y 15 a las 9 (cada dos semanas, más o menos) se revisa el flujo neto proyectado de los
+// próximos MESES_FLUJO meses: si alguno da negativo, sale un email a admin y contables con los meses
+// revisados. cc_cashflow_alerts evita mandarlo dos veces el mismo día.
+/** Cuántos meses para adelante revisa el aviso de flujo negativo. */
+export const MESES_FLUJO = 3;
+
 @Injectable()
 export class VencimientosService {
   private readonly logger = new Logger(VencimientosService.name);
   private running = false;
   private runningSemanal = false;
   private runningRetiro = false;
+  private runningFlujo = false;
 
   constructor(
     @InjectRepository(CcDueReminderEntity)
@@ -56,6 +67,8 @@ export class VencimientosService {
     private readonly resumenes: Repository<CcPendingDigestSendEntity>,
     @InjectRepository(CcWithdrawalReminderEntity)
     private readonly avisosRetiro: Repository<CcWithdrawalReminderEntity>,
+    @InjectRepository(CcCashflowAlertEntity)
+    private readonly avisosFlujo: Repository<CcCashflowAlertEntity>,
     @InjectRepository(CollaboratorEntity)
     private readonly colaboradores: Repository<CollaboratorEntity>,
     private readonly cc: CuentaCorrienteService,
@@ -216,6 +229,54 @@ export class VencimientosService {
       return { sent: 0 };
     } finally {
       this.runningRetiro = false;
+    }
+  }
+
+  /** Días 1 y 15: avisa si el flujo neto proyectado de algún mes de los próximos da negativo. */
+  @Cron('0 9 1,15 * *', { name: 'cc-cashflow-alert', timeZone: 'America/Argentina/Buenos_Aires' })
+  async avisarFlujoNegativo(fecha: string = hoyArgentina()): Promise<{ sent: number }> {
+    if (!this.isEnabled() || this.runningFlujo) return { sent: 0 };
+    this.runningFlujo = true;
+    let reservado = false;
+    try {
+      const meses = await this.cc.flujoDeLosProximosMeses(MESES_FLUJO);
+      if (!meses.some((m) => m.flujoNeto < 0)) return { sent: 0 };
+
+      const destinatarios = await this.destinatarios();
+      if (!destinatarios.length) {
+        this.logger.warn('Flujo negativo: no hay admin ni contable con email configurado; se omite el aviso.');
+        return { sent: 0 };
+      }
+
+      try {
+        await this.avisosFlujo.insert({ sendDate: fecha });
+        reservado = true;
+      } catch (error) {
+        if (this.isUniqueViolation(error)) return { sent: 0 };
+        throw error;
+      }
+
+      let sent = false;
+      try {
+        sent = await enviarAUnoPorUno(this.resend, destinatarios, {
+          subject: flujoNegativoSubject(meses),
+          html: buildFlujoNegativoHtml(meses, this.urlFrontend()),
+        });
+      } catch (error) {
+        this.logger.error(`No se pudo mandar el aviso de flujo negativo: ${(error as Error).message}`);
+      }
+      if (!sent) {
+        await this.avisosFlujo.delete({ sendDate: fecha });
+        reservado = false;
+        return { sent: 0 };
+      }
+      return { sent: 1 };
+    } catch (error) {
+      if (reservado) await this.avisosFlujo.delete({ sendDate: fecha }).catch(() => undefined);
+      this.logger.error(`No se pudo revisar el flujo de los próximos meses: ${(error as Error).message}`);
+      return { sent: 0 };
+    } finally {
+      this.runningFlujo = false;
     }
   }
 
