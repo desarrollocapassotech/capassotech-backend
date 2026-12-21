@@ -14,9 +14,10 @@ describe('AppController', () => {
     appController = app.get<AppController>(AppController);
   });
 
+  // La raíz responde el estado del servicio.
   describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHello()).toBe('Hello World!');
+    it('responde que el servicio está ok', () => {
+      expect(appController.getStatus()).toEqual({ status: 'ok' });
     });
   });
 });
