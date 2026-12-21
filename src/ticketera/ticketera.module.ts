@@ -4,12 +4,16 @@ import { AuthModule } from '../auth/auth.module';
 import { ResendService } from '../common/resend.service';
 import {
   CollaboratorEntity,
+  ProjectBoardColumnEntity,
   ProjectCollaboratorEntity,
   ProjectEntity,
+  ProjectSprintEntity,
   ProjectTicketAttachmentEntity,
   ProjectTicketCommentEntity,
   ProjectTicketEntity,
 } from '../database/entities';
+import { TableroController } from './tablero.controller';
+import { TableroService } from './tablero.service';
 import { TicketeraController } from './ticketera.controller';
 import { TicketeraService } from './ticketera.service';
 
@@ -19,13 +23,16 @@ import { TicketeraService } from './ticketera.service';
       ProjectTicketEntity,
       ProjectTicketCommentEntity,
       ProjectTicketAttachmentEntity,
+      ProjectBoardColumnEntity,
+      ProjectSprintEntity,
       ProjectEntity,
       CollaboratorEntity,
       ProjectCollaboratorEntity,
     ]),
     AuthModule,
   ],
-  controllers: [TicketeraController],
-  providers: [TicketeraService, ResendService],
+  // TableroController primero: sus rutas no tienen que caer en las de :id de TicketeraController.
+  controllers: [TableroController, TicketeraController],
+  providers: [TicketeraService, TableroService, ResendService],
 })
 export class TicketeraModule {}

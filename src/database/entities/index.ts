@@ -31,6 +31,8 @@ import { ProjectDocumentShareEntity } from './project-document-share.entity';
 import { ProjectDocumentEditEntity } from './project-document-edit.entity';
 import { ProjectEntity } from './project.entity';
 import {
+  ProjectBoardColumnEntity,
+  ProjectSprintEntity,
   ProjectTicketAttachmentEntity,
   ProjectTicketCommentEntity,
   ProjectTicketEntity,
@@ -92,6 +94,8 @@ export const entities = [
   ProjectTicketEntity,
   ProjectTicketCommentEntity,
   ProjectTicketAttachmentEntity,
+  ProjectBoardColumnEntity,
+  ProjectSprintEntity,
   ClientFunctionalAnalystEntity,
   ClientHoursAlertEntity,
   ClientReceiptEntity,
