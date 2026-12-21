@@ -36,6 +36,7 @@ import {
   ProjectTicketAttachmentEntity,
   ProjectTicketCommentEntity,
   ProjectTicketEntity,
+  TicketGithubEventEntity,
 } from './project-ticket.entity';
 import { TimeEntryEntity } from './time-entry.entity';
 import { TicketAttachmentEntity } from './ticket-attachment.entity';
@@ -96,6 +97,7 @@ export const entities = [
   ProjectTicketAttachmentEntity,
   ProjectBoardColumnEntity,
   ProjectSprintEntity,
+  TicketGithubEventEntity,
   ClientFunctionalAnalystEntity,
   ClientHoursAlertEntity,
   ClientReceiptEntity,
