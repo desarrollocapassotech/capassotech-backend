@@ -1505,8 +1505,8 @@ export class CuentaCorrienteService {
   }
 
   /**
-   * Para el resumen semanal: todos los cargos de los dos lados que siguen con algo pendiente,
-   * vencidos o no. Primero los vencidos (antes de `fecha`), del más viejo al más nuevo; después los
+   * Todos los cargos de los dos lados que siguen con algo pendiente (el resumen semanal se queda con
+   * los vencidos), vencidos o no. Primero los vencidos (antes de `fecha`), del más viejo al más nuevo; después los
    * que vencen más adelante y al final los que no tienen vencimiento. Antes genera los cargos del
    * mes y las cuotas.
    */

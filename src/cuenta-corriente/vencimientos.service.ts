@@ -16,11 +16,11 @@ import { CuentaCorrienteService, hoyArgentina } from './cuenta-corriente.service
 import { sumarMeses } from './proyeccion-de-caja';
 import { ARRANQUE_SALDO } from './retiros';
 import {
-  buildPendientesHtml,
   buildRetiroHtml,
+  buildVencidosHtml,
   buildVencimientosHtml,
-  pendientesSubject,
   retiroSubject,
+  vencidosSubject,
   vencimientosSubject,
 } from './vencimientos-notification.template';
 
@@ -31,8 +31,8 @@ import {
 // Corre una vez por día a las 9 de Argentina. La tabla cc_due_reminders garantiza un solo aviso
 // por (cargo, vencimiento) aunque el cron se dispare dos veces (por ejemplo, durante un deploy).
 //
-// Además, los lunes a las 9 sale un resumen semanal con todos los cargos con saldo pendiente, vencidos
-// o no (de los dos lados), si hay alguno. cc_pending_digest_sends evita mandarlo dos veces el mismo día.
+// Además, los lunes a las 9 sale un resumen semanal con los cargos vencidos que siguen con saldo
+// pendiente (de los dos lados), si hay alguno; lo que vence más adelante no va. cc_pending_digest_sends evita mandarlo dos veces el mismo día.
 //
 // Solo manda desde producción: QA tiene su propia base (copia de producción) y el backend local
 // apunta a la de producción, así que sin esto los mismos avisos saldrían repetidos. Se decide con
@@ -120,14 +120,14 @@ export class VencimientosService {
     }
   }
 
-  /** Resumen de los lunes: los cargos con saldo pendiente, vencidos o no. Sin nada pendiente, no manda. */
+  /** Resumen de los lunes: solo los cargos vencidos con saldo pendiente. Sin vencidos, no manda. */
   @Cron('0 9 * * 1', { name: 'cc-pending-digest', timeZone: 'America/Argentina/Buenos_Aires' })
   async avisarPendientesSemanal(fecha: string = hoyArgentina()): Promise<{ sent: number }> {
     if (!this.isEnabled() || this.runningSemanal) return { sent: 0 };
     this.runningSemanal = true;
     let reservado = false;
     try {
-      const cargos = await this.cc.cargosPendientes(fecha);
+      const cargos = (await this.cc.cargosPendientes(fecha)).filter((c) => c.vencido);
       if (!cargos.length) return { sent: 0 };
 
       const destinatarios = await this.destinatarios();
@@ -148,8 +148,8 @@ export class VencimientosService {
       let sent = false;
       try {
         sent = await enviarAUnoPorUno(this.resend, destinatarios, {
-          subject: pendientesSubject(cargos),
-          html: buildPendientesHtml(fecha, cargos, this.urlFrontend()),
+          subject: vencidosSubject(cargos),
+          html: buildVencidosHtml(fecha, cargos, this.urlFrontend()),
         });
       } catch (error) {
         this.logger.error(`No se pudo mandar el resumen de pendientes: ${(error as Error).message}`);
