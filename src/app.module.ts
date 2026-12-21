@@ -24,6 +24,7 @@ import { TicketStatesModule } from './ticket-states/ticket-states.module';
 import { UsersModule } from './users/users.module';
 import { ProjectsModule } from './projects/projects.module';
 import { TimeEntriesModule } from './time-entries/time-entries.module';
+import { VacacionesModule } from './vacaciones/vacaciones.module';
 
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { TimeEntriesModule } from './time-entries/time-entries.module';
     UsersModule,
     ProjectsModule,
     TimeEntriesModule,
+    VacacionesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

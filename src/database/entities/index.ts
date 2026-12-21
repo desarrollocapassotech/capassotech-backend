@@ -39,6 +39,7 @@ import { TicketAttachmentEntity } from './ticket-attachment.entity';
 import { TicketEntity } from './ticket.entity';
 import { TicketMessageEntity } from './ticket-message.entity';
 import { TicketStateEntity } from './ticket-state.entity';
+import { VacacionesEntity } from './vacaciones.entity';
 
 export * from './app-user.entity';
 export * from './birthday-reminder.entity';
@@ -69,6 +70,7 @@ export * from './project-ticket.entity';
 export * from './ticket.entity';
 export * from './ticket-message.entity';
 export * from './ticket-state.entity';
+export * from './vacaciones.entity';
 
 export const entities = [
   AppUserEntity,
@@ -108,4 +110,5 @@ export const entities = [
   TicketMessageEntity,
   TicketAttachmentEntity,
   TicketStateEntity,
+  VacacionesEntity,
 ];
