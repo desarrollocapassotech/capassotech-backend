@@ -223,6 +223,10 @@ export class ProjectSprintEntity {
   @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
   completedAt: Date | null;
 
+  /** Fecha de fin para la que ya se avisó al equipo que el sprint termina (yyyy-MM-dd). */
+  @Column({ name: 'end_reminder_for', type: 'date', nullable: true })
+  endReminderFor: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }
