@@ -38,7 +38,7 @@ type Usuario = AuthenticatedRequest['user'];
 // todos los proyectos; colaboradores y PM en los proyectos donde están asignados. Borra un
 // ticket solo admin o quien lo creó. Distinto del módulo `tickets` (mesa de ayuda a clientes).
 @UseGuards(FirebaseAuthGuard, RolesGuard)
-// Por ahora solo admin: ver ROLES_HABILITADOS.
+// Quiénes entran: ver ROLES_HABILITADOS.
 @Roles(...ROLES_HABILITADOS)
 @Controller('ticketera')
 export class TicketeraController {

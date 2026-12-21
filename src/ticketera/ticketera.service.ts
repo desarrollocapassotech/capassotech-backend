@@ -86,10 +86,10 @@ export const ROLES_INTERNOS = Object.values(UserRole).filter(
 export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
 
 /**
- * Roles que hoy pueden entrar a Tickets. Por ahora solo admin (pedido de Elías, 12-2026); para
- * abrirla al resto, volver a `[...ROLES_TODOS, ...ROLES_MIEMBROS]` (y ROLES_TICKETS en el front).
+ * Roles que pueden entrar a Tareas: todos los internos que trabajan en proyectos (abierta a todos
+ * en 12-2026). Igual que ROLES_TICKETS en el front.
  */
-export const ROLES_HABILITADOS: UserRole[] = [UserRole.ADMIN];
+export const ROLES_HABILITADOS: UserRole[] = [...ROLES_TODOS, ...ROLES_MIEMBROS];
 
 /**
  * Avisos por mail (asignación, comentario y cambio de estado). Apagados por ahora (pedido de
