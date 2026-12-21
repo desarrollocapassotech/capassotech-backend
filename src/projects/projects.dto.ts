@@ -12,6 +12,8 @@ export interface CreateProjectDto {
   billableConfig?: Partial<BillableHoursCalculationConfig> | null;
   jiraConnectionKey?: string | null;
   jiraIds?: string[];
+  /** Repos de GitHub ("owner/repo" o su URL). */
+  githubRepos?: string[];
   /** Clave de las tareas (VTO): mayúsculas y números, empieza con letra. Vacía: sin clave. */
   ticketKey?: string | null;
   /** Primer número de las tareas nuevas; null: desde 1. */

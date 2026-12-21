@@ -1,3 +1,4 @@
+import { MAXIMO_REPOS, normalizarRepo } from '../github/github';
 import {
   BadRequestException,
   ConflictException,
@@ -214,6 +215,7 @@ export class ProjectsService {
         billableConfig: normalizeBillableConfig(dto.billableConfig),
         jiraConnectionKey: dto.jiraConnectionKey ?? null,
         jiraIds: dto.jiraIds ?? [],
+        githubRepos: this.reposDeGithub(dto.githubRepos),
         ticketKey: this.claveDeTareas(dto.ticketKey),
         ticketStart: this.primerNumero(dto.ticketStart),
         billableHoursLimit:
@@ -263,6 +265,8 @@ export class ProjectsService {
       if (dto.jiraConnectionKey !== undefined)
         existing.jiraConnectionKey = dto.jiraConnectionKey || null;
       if (dto.jiraIds !== undefined) existing.jiraIds = dto.jiraIds;
+      if (dto.githubRepos !== undefined)
+        existing.githubRepos = this.reposDeGithub(dto.githubRepos);
       if (dto.ticketKey !== undefined)
         existing.ticketKey = this.claveDeTareas(dto.ticketKey);
       if (dto.ticketStart !== undefined)
@@ -559,6 +563,30 @@ export class ProjectsService {
   }
 
   /** Clave de tareas en mayúsculas (VTO, FAK, PR); vacía o null, sin clave. */
+  /** Repos de GitHub como "owner/repo", sin repetir. Rechaza lo que no se reconoce como repo. */
+  private reposDeGithub(valor: unknown): string[] {
+    if (valor === undefined || valor === null) return [];
+    if (!Array.isArray(valor))
+      throw new BadRequestException(
+        'Los repositorios de GitHub no son válidos.',
+      );
+    const repos = new Set<string>();
+    for (const v of valor) {
+      if (typeof v === 'string' && !v.trim()) continue;
+      const repo = normalizarRepo(v);
+      if (!repo)
+        throw new BadRequestException(
+          `"${String(v)}" no es un repositorio de GitHub (usá owner/repo o su URL).`,
+        );
+      repos.add(repo);
+    }
+    if (repos.size > MAXIMO_REPOS)
+      throw new BadRequestException(
+        `Un proyecto puede tener hasta ${MAXIMO_REPOS} repositorios.`,
+      );
+    return [...repos];
+  }
+
   private primerNumero(valor: unknown): number | null {
     if (valor === undefined || valor === null || valor === '') return null;
     const n = typeof valor === 'string' ? Number(valor) : valor;

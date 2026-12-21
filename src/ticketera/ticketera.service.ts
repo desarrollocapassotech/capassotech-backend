@@ -70,6 +70,7 @@ import {
   type DatosAviso,
 } from './ticketera.templates';
 import { TableroService } from './tablero.service';
+import { GithubService } from '../github/github.service';
 
 /** Ven y trabajan los tickets de todos los proyectos. */
 export const ROLES_TODOS = [
@@ -178,6 +179,8 @@ export interface DetalleTicket extends ResumenTicket {
   comentariosLista: Comentario[];
   adjuntosLista: Adjunto[];
   horasPorPersona: Array<{ nombre: string; horas: number }>;
+  /** Commits y PR de GitHub que mencionan el código de la tarea. */
+  github: Awaited<ReturnType<GithubService['deLaTarea']>>;
 }
 
 export interface Asignable {
@@ -222,6 +225,7 @@ export class TicketeraService {
     private readonly config: ConfigService,
     @Inject(FIREBASE_ADMIN) private readonly firebaseApp: App,
     private readonly tablero: TableroService,
+    private readonly github: GithubService,
   ) {}
 
   // ---------- Lectura ----------
@@ -955,32 +959,35 @@ export class TicketeraService {
     t: ProjectTicketEntity,
     a: Acceso,
   ): Promise<DetalleTicket> {
-    const [[resumen], comentarios, adjuntos, porPersona] = await Promise.all([
-      this.resumenes([t]),
-      this.comentarios.find({
-        where: { ticketId: t.id },
-        order: { createdAt: 'ASC' },
-      }),
-      this.adjuntos.find({
-        where: { ticketId: t.id },
-        order: { createdAt: 'ASC' },
-      }),
-      this.tickets.manager
-        .query<Array<{ nombre: string; horas: number }>>(
-          `SELECT collaborator_name AS nombre, SUM(hours)::float AS horas
+    const [[resumen], comentarios, adjuntos, porPersona, github] =
+      await Promise.all([
+        this.resumenes([t]),
+        this.comentarios.find({
+          where: { ticketId: t.id },
+          order: { createdAt: 'ASC' },
+        }),
+        this.adjuntos.find({
+          where: { ticketId: t.id },
+          order: { createdAt: 'ASC' },
+        }),
+        this.tickets.manager
+          .query<Array<{ nombre: string; horas: number }>>(
+            `SELECT collaborator_name AS nombre, SUM(hours)::float AS horas
              FROM tracker.time_entries
             WHERE upper(trim(task_id)) = $1 AND project_id = $2
             GROUP BY 1 ORDER BY 2 DESC`,
-          [t.codigo, t.projectId],
-        )
-        .catch(() => [] as Array<{ nombre: string; horas: number }>),
-    ]);
+            [t.codigo, t.projectId],
+          )
+          .catch(() => [] as Array<{ nombre: string; horas: number }>),
+        this.github.deLaTarea(t.id),
+      ]);
     return {
       ...resumen,
       descriptionHtml: t.descriptionHtml,
       puedeEliminar: this.puedeEliminar(t, a),
       comentariosLista: comentarios.map((c) => this.comentario(c, a)),
       adjuntosLista: adjuntos.map((x) => this.adjunto(x, t, a)),
+      github,
       horasPorPersona: (
         porPersona as Array<{ nombre: string; horas: number }>
       ).map((f) => ({

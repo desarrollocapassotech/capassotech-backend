@@ -240,3 +240,53 @@ export class ProjectSprintEntity {
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }
+
+export type TipoEventoGithub = 'commit' | 'pr';
+
+// tracker.ticket_github_events: commits y PR de GitHub que mencionan el código de la tarea.
+@Entity({ name: 'ticket_github_events', schema: 'tracker' })
+@Index('ticket_github_events_ticket_idx', ['ticketId'])
+export class TicketGithubEventEntity {
+  @PrimaryColumn({ type: 'text' })
+  id: string;
+
+  @Column({ name: 'ticket_id', type: 'text' })
+  ticketId: string;
+
+  @Column({ type: 'text' })
+  kind: TipoEventoGithub;
+
+  /** "owner/repo". */
+  @Column({ type: 'text' })
+  repo: string;
+
+  /** El SHA del commit o el número del PR. */
+  @Column({ type: 'text' })
+  ref: string;
+
+  /** Primera línea del mensaje del commit o título del PR. */
+  @Column({ type: 'text' })
+  title: string;
+
+  @Column({ type: 'text' })
+  url: string;
+
+  @Column({ type: 'text', nullable: true })
+  author: string | null;
+
+  /** Solo PR: open, merged o closed. */
+  @Column({ type: 'text', nullable: true })
+  state: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  branch: string | null;
+
+  @Column({ name: 'occurred_at', type: 'timestamptz' })
+  occurredAt: Date;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+}

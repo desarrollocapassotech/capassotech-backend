@@ -58,6 +58,13 @@ export class ProjectEntity {
   @Column({ name: 'jira_ids', type: 'text', array: true, default: '{}' })
   jiraIds: string[];
 
+  /**
+   * Repositorios de GitHub del proyecto ("owner/repo", en minúsculas). Los commits y PR de estos
+   * repos que mencionan el código de una tarea quedan en su historial (webhook en github/).
+   */
+  @Column({ name: 'github_repos', type: 'text', array: true, default: '{}' })
+  githubRepos: string[];
+
   @Column({
     name: 'billable_hours_limit',
     type: 'numeric',
