@@ -13,6 +13,7 @@ import {
   ProjectTicketEntity,
 } from '../database/entities';
 import { TableroController } from './tablero.controller';
+import { SprintAvisosService } from './sprint-avisos.service';
 import { TableroService } from './tablero.service';
 import { TicketeraController } from './ticketera.controller';
 import { TicketeraService } from './ticketera.service';
@@ -33,6 +34,11 @@ import { TicketeraService } from './ticketera.service';
   ],
   // TableroController primero: sus rutas no tienen que caer en las de :id de TicketeraController.
   controllers: [TableroController, TicketeraController],
-  providers: [TicketeraService, TableroService, ResendService],
+  providers: [
+    TicketeraService,
+    TableroService,
+    SprintAvisosService,
+    ResendService,
+  ],
 })
 export class TicketeraModule {}
