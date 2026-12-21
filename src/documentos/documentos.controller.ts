@@ -55,7 +55,6 @@ export class DocumentosController {
   }
 
   @Post()
-  @Roles(...EDITORES)
   crear(@Body() body: DatosDocumento, @CurrentUser() u: Usuario) {
     return this.documentos.crear(body ?? {}, u);
   }
@@ -139,7 +138,6 @@ export class DocumentosController {
   }
 
   @Delete(':id')
-  @Roles(...EDITORES)
   @HttpCode(204)
   async eliminar(
     @Param('id', ParseUUIDPipe) id: string,

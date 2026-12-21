@@ -1,13 +1,34 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../auth/auth.types';
-import { AuthenticatedRequest, FirebaseAuthGuard } from '../auth/guards/firebase-auth.guard';
+import {
+  AuthenticatedRequest,
+  FirebaseAuthGuard,
+} from '../auth/guards/firebase-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { BillingTermsService, type BillingTermDto } from './billing-terms.service';
+import {
+  BillingTermsService,
+  type BillingTermDto,
+} from './billing-terms.service';
 import { ProjectsService } from './projects.service';
-import type { CreateProjectDto, ReplaceProjectDeliverablesDto, UpdateProjectDto } from './projects.dto';
+import type {
+  CreateProjectDto,
+  ReplaceProjectDeliverablesDto,
+  UpdateProjectDto,
+} from './projects.dto';
 
 // La lectura queda abierta a cualquier usuario autenticado: la lista de proyectos
 // se usa en toda la app (carga de horas, historial de clientes, panel de PM/QA,
@@ -37,19 +58,34 @@ export class ProjectsController {
 
   @Get()
   async findAll(@CurrentUser() user: AuthenticatedRequest['user']) {
-    const requesterProfile = await this.authService.getProfile(user.uid, user.email);
+    const requesterProfile = await this.authService.getProfile(
+      user.uid,
+      user.email,
+    );
     const projects = await this.projectsService.findAll();
-    return this.projectsService.maskRatesForRequester(projects, { uid: user.uid, roles: requesterProfile.roles });
-  }
-
-  @Get(':id')
-  async findOne(@Param('id') id: string, @CurrentUser() user: AuthenticatedRequest['user']) {
-    const requesterProfile = await this.authService.getProfile(user.uid, user.email);
-    const project = await this.projectsService.findOne(id);
-    const [masked] = await this.projectsService.maskRatesForRequester([project], {
+    return this.projectsService.maskRatesForRequester(projects, {
       uid: user.uid,
       roles: requesterProfile.roles,
     });
+  }
+
+  @Get(':id')
+  async findOne(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedRequest['user'],
+  ) {
+    const requesterProfile = await this.authService.getProfile(
+      user.uid,
+      user.email,
+    );
+    const project = await this.projectsService.findOne(id);
+    const [masked] = await this.projectsService.maskRatesForRequester(
+      [project],
+      {
+        uid: user.uid,
+        roles: requesterProfile.roles,
+      },
+    );
     return masked;
   }
 
@@ -79,7 +115,10 @@ export class ProjectsController {
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN, UserRole.CONTABLE)
   @Patch(':id/billable-config')
-  updateBillableConfig(@Param('id') id: string, @Body() body: { billableConfig?: unknown }) {
+  updateBillableConfig(
+    @Param('id') id: string,
+    @Body() body: { billableConfig?: unknown },
+  ) {
     return this.projectsService.updateBillableConfig(id, body?.billableConfig);
   }
 
@@ -98,7 +137,11 @@ export class ProjectsController {
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN)
   @Patch(':id/billing-terms/:termId')
-  updateBillingTerm(@Param('id') id: string, @Param('termId') termId: string, @Body() body: BillingTermDto) {
+  updateBillingTerm(
+    @Param('id') id: string,
+    @Param('termId') termId: string,
+    @Body() body: BillingTermDto,
+  ) {
     return this.billingTerms.editar(id, termId, body ?? {});
   }
 
@@ -109,12 +152,41 @@ export class ProjectsController {
     return this.billingTerms.eliminar(id, termId);
   }
 
-  // Entregables: reemplaza toda la lista de una (mismo criterio de permisos que
-  // el resto de las mutaciones de proyectos: solo admin).
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN)
+  // Entregables: reemplaza toda la lista de una. Admin o el PM del proyecto (lo revisa el servicio).
   @Put(':id/deliverables')
-  replaceDeliverables(@Param('id') id: string, @Body() body: ReplaceProjectDeliverablesDto) {
-    return this.projectsService.replaceDeliverables(id, body.deliverables ?? []);
+  async replaceDeliverables(
+    @Param('id') id: string,
+    @Body() body: ReplaceProjectDeliverablesDto,
+    @CurrentUser() user: AuthenticatedRequest['user'],
+  ) {
+    const perfil = await this.authService.getProfile(user.uid, user.email);
+    await this.projectsService.pmDelProyecto(id, {
+      uid: user.uid,
+      roles: perfil.roles,
+    });
+    return this.projectsService.replaceDeliverables(
+      id,
+      body.deliverables ?? [],
+    );
+  }
+
+  // Marcar un entregable como hecho o pendiente: admin o el PM del proyecto (lo revisa el servicio).
+  @Patch(':id/deliverables/:deliverableId')
+  async marcarEntregable(
+    @Param('id') id: string,
+    @Param('deliverableId') deliverableId: string,
+    @Body() body: { hecho?: boolean },
+    @CurrentUser() user: AuthenticatedRequest['user'],
+  ) {
+    const perfil = await this.authService.getProfile(user.uid, user.email);
+    return this.projectsService.marcarEntregable(
+      id,
+      deliverableId,
+      body?.hecho !== false,
+      {
+        uid: user.uid,
+        roles: perfil.roles,
+      },
+    );
   }
 }

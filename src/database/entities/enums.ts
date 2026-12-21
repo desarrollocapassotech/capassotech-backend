@@ -23,6 +23,8 @@ export enum TaskBillingType {
   INTERNAL_MEETING = 'internal_meeting',
   EXTERNAL_MEETING = 'external_meeting',
   SUPPORT = 'support',
+  /** Un tipo que no está en la lista: su nombre va en time_entries.task_type_label. */
+  OTHER = 'other',
 }
 
 export enum BillableBaseFactorStrategy {

@@ -1,12 +1,27 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../auth/auth.types';
-import { AuthenticatedRequest, FirebaseAuthGuard } from '../auth/guards/firebase-auth.guard';
+import {
+  AuthenticatedRequest,
+  FirebaseAuthGuard,
+} from '../auth/guards/firebase-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { TimeEntriesService } from './time-entries.service';
-import type { CreateTimeEntryDto, UpdateTimeEntryDto } from './time-entries.dto';
+import type {
+  CreateTimeEntryDto,
+  UpdateTimeEntryDto,
+} from './time-entries.dto';
 
 // La lectura queda abierta a cualquier usuario autenticado: los reportes de horas
 // (tabla propia, historial de clientes, panel de PM/QA, gestión admin) se arman
@@ -23,8 +38,14 @@ export class TimeEntriesController {
   // de otros clientes y las internas no le llegan nunca.
   @Get()
   async findAll(@CurrentUser() user: AuthenticatedRequest['user']) {
-    const requesterProfile = await this.authService.getProfile(user.uid, user.email);
-    return this.timeEntriesService.findAllFor({ uid: user.uid, roles: requesterProfile.roles });
+    const requesterProfile = await this.authService.getProfile(
+      user.uid,
+      user.email,
+    );
+    return this.timeEntriesService.findAllFor({
+      uid: user.uid,
+      roles: requesterProfile.roles,
+    });
   }
 
   // Estado de la sincronización con el Google Sheet de reporting: cuántas horas
@@ -55,9 +76,18 @@ export class TimeEntriesController {
   // salvo que sea admin/contable (igual que hoy: EmployeePanel/TimeEntryForm.tsx
   // vs. la carga para terceros y el import XLSX de AdminTimeManagement.tsx).
   @Post()
-  async create(@Body() body: CreateTimeEntryDto, @CurrentUser() user: AuthenticatedRequest['user']) {
-    const requesterProfile = await this.authService.getProfile(user.uid, user.email);
-    return this.timeEntriesService.create(body, { uid: user.uid, roles: requesterProfile.roles });
+  async create(
+    @Body() body: CreateTimeEntryDto,
+    @CurrentUser() user: AuthenticatedRequest['user'],
+  ) {
+    const requesterProfile = await this.authService.getProfile(
+      user.uid,
+      user.email,
+    );
+    return this.timeEntriesService.create(body, {
+      uid: user.uid,
+      roles: requesterProfile.roles,
+    });
   }
 
   // Edición y baja: solo admin/contable (igual que hoy, exclusivo de

@@ -1,4 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -24,7 +30,12 @@ export interface SheetSyncRunResult {
 export interface SheetSyncStatus {
   pendingCount: number;
   oldestPendingDate: string | null;
-  recentErrors: Array<{ id: string; date: string; attempts: number; lastError: string | null }>;
+  recentErrors: Array<{
+    id: string;
+    date: string;
+    attempts: number;
+    lastError: string | null;
+  }>;
 }
 
 // Cuántos registros pendientes reintenta como máximo cada corrida (cron o manual),
@@ -87,24 +98,35 @@ export class TimeEntriesService {
   // Cualquier usuario autenticado puede cargar horas, pero solo para sí mismo; admin
   // y contable pueden cargarlas para cualquier colaborador (igual que hoy en
   // AdminTimeManagement.tsx, incluida la carga masiva por XLSX).
-  async create(dto: CreateTimeEntryDto, requester: RequesterContext): Promise<TimeEntryEntity> {
+  async create(
+    dto: CreateTimeEntryDto,
+    requester: RequesterContext,
+  ): Promise<TimeEntryEntity> {
     this.validateBasicFields(dto);
 
-    const isPrivileged = requester.roles.includes(UserRole.ADMIN) || requester.roles.includes(UserRole.CONTABLE);
+    const isPrivileged =
+      requester.roles.includes(UserRole.ADMIN) ||
+      requester.roles.includes(UserRole.CONTABLE);
 
     if (!isPrivileged) {
-      const ownCollaborator = await this.collaboratorRepository.findOneBy({ userId: requester.uid });
+      const ownCollaborator = await this.collaboratorRepository.findOneBy({
+        userId: requester.uid,
+      });
       if (!ownCollaborator || ownCollaborator.id !== dto.colaboradorId) {
         throw new ForbiddenException('Solo podés cargar horas para vos mismo.');
       }
     }
 
-    const collaborator = await this.collaboratorRepository.findOneBy({ id: dto.colaboradorId });
+    const collaborator = await this.collaboratorRepository.findOneBy({
+      id: dto.colaboradorId,
+    });
     if (!collaborator) {
       throw new BadRequestException('El colaborador indicado no existe.');
     }
 
-    const project = await this.projectRepository.findOneBy({ id: dto.projectId });
+    const project = await this.projectRepository.findOneBy({
+      id: dto.projectId,
+    });
     if (!project) {
       throw new BadRequestException('El proyecto indicado no existe.');
     }
@@ -121,16 +143,27 @@ export class TimeEntriesService {
       hours: String(dto.hours),
       comments: dto.comments ?? null,
       taskBillingType: dto.taskBillingType ?? TaskBillingType.FEATURE,
+      taskTypeLabel: null,
       storyPoints: dto.storyPoints != null ? String(dto.storyPoints) : null,
     });
-    entry.clientId = await this.clienteDeLaHora(project, dto.clientId ?? null, entry.date);
+    entry.clientId = await this.clienteDeLaHora(
+      project,
+      dto.clientId ?? null,
+      entry.date,
+    );
+    entry.taskTypeLabel = this.nombreDelTipo(
+      entry.taskBillingType,
+      dto.taskTypeLabel,
+    );
 
     const saved = await this.timeEntryRepository.save(entry);
 
     // Intento inmediato (no bloquea la respuesta al usuario). Si falla, queda
     // con sheetSyncedAt = null y lo levanta resyncPendingSheetEntries().
     this.trySyncToGoogleSheet(saved).catch((error) => {
-      this.logger.error(`Error inesperado sincronizando ${saved.id} con Sheets: ${(error as Error).message}`);
+      this.logger.error(
+        `Error inesperado sincronizando ${saved.id} con Sheets: ${(error as Error).message}`,
+      );
     });
 
     return saved;
@@ -142,7 +175,9 @@ export class TimeEntriesService {
     const existing = await this.findOne(id);
 
     if (dto.colaboradorId !== undefined) {
-      const collaborator = await this.collaboratorRepository.findOneBy({ id: dto.colaboradorId });
+      const collaborator = await this.collaboratorRepository.findOneBy({
+        id: dto.colaboradorId,
+      });
       if (!collaborator) {
         throw new BadRequestException('El colaborador indicado no existe.');
       }
@@ -165,18 +200,42 @@ export class TimeEntriesService {
     if (dto.date !== undefined) existing.date = this.normalizeDate(dto.date);
     if (dto.hours !== undefined) existing.hours = String(dto.hours);
     if (dto.comments !== undefined) existing.comments = dto.comments;
-    if (dto.taskBillingType !== undefined) existing.taskBillingType = dto.taskBillingType;
+    if (dto.taskBillingType !== undefined)
+      existing.taskBillingType = dto.taskBillingType;
+    if (dto.taskBillingType !== undefined || dto.taskTypeLabel !== undefined) {
+      existing.taskTypeLabel = this.nombreDelTipo(
+        existing.taskBillingType,
+        dto.taskTypeLabel !== undefined
+          ? dto.taskTypeLabel
+          : existing.taskTypeLabel,
+      );
+    }
     if (dto.storyPoints !== undefined) {
-      existing.storyPoints = dto.storyPoints == null ? null : String(dto.storyPoints);
+      existing.storyPoints =
+        dto.storyPoints == null ? null : String(dto.storyPoints);
     }
     // El cliente de la hora se vuelve a validar si cambia él, el proyecto o la fecha (la
     // condición vigente depende del mes).
-    if (dto.clientId !== undefined || dto.projectId !== undefined || dto.date !== undefined) {
-      project ??= await this.projectRepository.findOneBy({ id: existing.projectId });
+    if (
+      dto.clientId !== undefined ||
+      dto.projectId !== undefined ||
+      dto.date !== undefined
+    ) {
+      project ??= await this.projectRepository.findOneBy({
+        id: existing.projectId,
+      });
       // Si la hora se pasa a un proyecto que no es producto, pierde el cliente marcado.
       const pedido =
-        dto.clientId !== undefined ? dto.clientId : project?.kind === 'producto' ? existing.clientId : null;
-      existing.clientId = await this.clienteDeLaHora(project, pedido, existing.date);
+        dto.clientId !== undefined
+          ? dto.clientId
+          : project?.kind === 'producto'
+            ? existing.clientId
+            : null;
+      existing.clientId = await this.clienteDeLaHora(
+        project,
+        pedido,
+        existing.date,
+      );
     }
 
     return this.timeEntryRepository.save(existing);
@@ -201,14 +260,21 @@ export class TimeEntriesService {
   ): Promise<string | null> {
     if (!clientId) return null;
     if (project?.kind !== 'producto') {
-      throw new BadRequestException('Solo las horas de un producto se marcan para un cliente.');
+      throw new BadRequestException(
+        'Solo las horas de un producto se marcan para un cliente.',
+      );
     }
     const condiciones = (
       await this.projectRepository.manager
         .getRepository(ProjectBillingTermEntity)
         .findBy({ projectId: project.id, clientId })
     ).map(condicionDeEntidad);
-    const condicion = condicionDelMes(condiciones, project.id, clientId, date.slice(0, 7));
+    const condicion = condicionDelMes(
+      condiciones,
+      project.id,
+      clientId,
+      date.slice(0, 7),
+    );
     if (condicion?.hourlyRate == null) {
       throw new BadRequestException(
         'Ese cliente no tiene tarifa por hora en este producto para el mes de la hora.',
@@ -218,10 +284,15 @@ export class TimeEntriesService {
   }
 
   private validateBasicFields(dto: CreateTimeEntryDto): void {
-    if (!dto.colaboradorId) throw new BadRequestException('Falta el colaborador.');
+    if (!dto.colaboradorId)
+      throw new BadRequestException('Falta el colaborador.');
     if (!dto.projectId) throw new BadRequestException('Falta el proyecto.');
     if (!dto.date) throw new BadRequestException('Falta la fecha.');
-    if (dto.hours === undefined || dto.hours === null || Number.isNaN(Number(dto.hours))) {
+    if (
+      dto.hours === undefined ||
+      dto.hours === null ||
+      Number.isNaN(Number(dto.hours))
+    ) {
       throw new BadRequestException('Falta la cantidad de horas.');
     }
   }
@@ -237,10 +308,27 @@ export class TimeEntriesService {
   }
 
   // Vuelca el registro a una hoja de cálculo externa usada para reporting.
+  // Un tipo 'other' necesita nombre (hasta 60 caracteres); los de la lista no llevan.
+  private nombreDelTipo(
+    tipo: TaskBillingType,
+    nombre: string | null | undefined,
+  ): string | null {
+    if (tipo !== TaskBillingType.OTHER) return null;
+    const limpio = (nombre ?? '').replace(/\s+/g, ' ').trim();
+    if (!limpio) throw new BadRequestException('Escribí el tipo de tarea.');
+    if (limpio.length > 60)
+      throw new BadRequestException(
+        'El tipo de tarea puede tener hasta 60 caracteres.',
+      );
+    return limpio;
+  }
+
   // Migrado desde el frontend (antes lo llamaba el navegador directo); mismo
   // payload y formato de fecha que esperaba el Apps Script.
   private async appendToGoogleSheet(entry: TimeEntryEntity): Promise<void> {
-    const url = this.configService.get<string>('GOOGLE_SHEETS_TIME_ENTRIES_WEBHOOK_URL');
+    const url = this.configService.get<string>(
+      'GOOGLE_SHEETS_TIME_ENTRIES_WEBHOOK_URL',
+    );
     if (!url) {
       return;
     }
@@ -259,6 +347,7 @@ export class TimeEntriesService {
       hours: Number(entry.hours),
       comments: entry.comments ?? '',
       taskBillingType: entry.taskBillingType ?? TaskBillingType.FEATURE,
+      taskTypeLabel: entry.taskTypeLabel ?? '',
     };
 
     const response = await fetch(url, {
@@ -284,9 +373,17 @@ export class TimeEntriesService {
       return true;
     } catch (error) {
       const message = (error as Error).message;
-      this.logger.warn(`No se pudo volcar el registro ${entry.id} a Google Sheets: ${message}`);
-      await this.timeEntryRepository.update(entry.id, { sheetSyncLastError: message });
-      await this.timeEntryRepository.increment({ id: entry.id }, 'sheetSyncAttempts', 1);
+      this.logger.warn(
+        `No se pudo volcar el registro ${entry.id} a Google Sheets: ${message}`,
+      );
+      await this.timeEntryRepository.update(entry.id, {
+        sheetSyncLastError: message,
+      });
+      await this.timeEntryRepository.increment(
+        { id: entry.id },
+        'sheetSyncAttempts',
+        1,
+      );
       return false;
     }
   }
@@ -306,7 +403,9 @@ export class TimeEntriesService {
       return { attempted: 0, synced: 0 };
     }
 
-    this.logger.log(`Sync con Sheets: reintentando ${pending.length} registro(s) pendiente(s).`);
+    this.logger.log(
+      `Sync con Sheets: reintentando ${pending.length} registro(s) pendiente(s).`,
+    );
 
     let synced = 0;
     for (const entry of pending) {
@@ -315,7 +414,9 @@ export class TimeEntriesService {
       }
     }
 
-    this.logger.log(`Sync con Sheets: ${synced}/${pending.length} sincronizado(s) en esta corrida.`);
+    this.logger.log(
+      `Sync con Sheets: ${synced}/${pending.length} sincronizado(s) en esta corrida.`,
+    );
     return { attempted: pending.length, synced };
   }
 

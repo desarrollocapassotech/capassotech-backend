@@ -44,13 +44,16 @@ import {
   tokenPublicoValido,
 } from './documentos';
 
-/** Ven los documentos de todos los proyectos, y los escriben, borran y comparten. */
+/**
+ * Ven los documentos de todos los proyectos, y los escriben, borran y comparten. Los demás también
+ * crean, pero solo en sus proyectos, y editan, comparten y borran solo los que crearon.
+ */
 export const EDITORES = [
   UserRole.ADMIN,
   UserRole.ANALISTA_FUNCIONAL,
   UserRole.QA_TESTER,
 ];
-/** Solo leen los documentos de los proyectos donde están asignados. */
+/** Leen los documentos de los proyectos donde están asignados y crean ahí los suyos. */
 export const LECTORES = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
 /** Entra a la sección solo para ver y editar los documentos que le compartieron. */
 export const INVITADOS = [UserRole.CONTABLE];
@@ -118,6 +121,8 @@ export interface ResultadoCompartir {
 interface Visibilidad {
   proyectos: Set<string>;
   compartidos: Set<string>;
+  /** Los que creó: los ve y edita aunque ya no esté en el proyecto. */
+  propios: Set<string>;
 }
 
 /** Una entrada del historial de un documento. */
@@ -180,9 +185,10 @@ export class DocumentosService {
       : [...visible.proyectos];
     const condiciones: Array<Record<string, unknown>> = [];
     if (proyectos.length) condiciones.push({ projectId: In(proyectos) });
-    if (visible.compartidos.size) {
+    const porId = new Set([...visible.compartidos, ...visible.propios]);
+    if (porId.size) {
       condiciones.push({
-        id: In([...visible.compartidos]),
+        id: In([...porId]),
         ...(projectId ? { projectId } : {}),
       });
     }
@@ -201,6 +207,13 @@ export class DocumentosService {
 
   async crear(datos: DatosDocumento, autor: Autor): Promise<DetalleDocumento> {
     const proyecto = await this.proyectoValido(datos.projectId);
+    const roles = await this.roles(autor);
+    const visible = await this.visibilidad(autor, roles);
+    if (visible && !visible.proyectos.has(proyecto.id)) {
+      throw new ForbiddenException(
+        'Solo podés crear documentos en los proyectos donde trabajás.',
+      );
+    }
     const title = this.titulo(datos.title);
     const contenido = contenidoValido(datos.contentHtml);
     if ('error' in contenido) throw new BadRequestException(contenido.error);
@@ -218,7 +231,8 @@ export class DocumentosService {
         updatedByName: null,
       }),
     );
-    return this.conContenido(d, autor.uid, perfil.roles, null);
+    if (visible) visible.propios.add(d.id);
+    return this.conContenido(d, autor.uid, perfil.roles, visible);
   }
 
   /**
@@ -554,7 +568,7 @@ export class DocumentosService {
     };
   }
 
-  /** Admin borra cualquiera; analista y QA, solo los que crearon. */
+  /** Admin borra cualquiera; el resto, solo los que crearon. */
   async eliminar(id: string, autor: Autor) {
     const d = await this.cargar(id);
     const roles = await this.roles(autor);
@@ -573,7 +587,12 @@ export class DocumentosService {
   ): Promise<{ url: string }> {
     const roles = await this.roles(autor);
     const visible = await this.visibilidad(autor, roles);
-    if (visible && visible.compartidos.size === 0) {
+    if (
+      visible &&
+      visible.compartidos.size === 0 &&
+      visible.proyectos.size === 0 &&
+      visible.propios.size === 0
+    ) {
       throw new ForbiddenException('No podés editar documentos.');
     }
     if (!archivo?.buffer?.length)
@@ -629,9 +648,14 @@ export class DocumentosService {
         if ((e as { code?: string })?.code === '42P01') return [];
         throw e;
       });
+    const propios = await this.documentos.find({
+      where: { createdByUid: autor.uid },
+      select: { id: true },
+    });
     return {
       proyectos,
       compartidos: new Set(compartidos.map((a) => a.documentId)),
+      propios: new Set(propios.map((d) => d.id)),
     };
   }
 
@@ -642,7 +666,8 @@ export class DocumentosService {
     if (
       visible &&
       !visible.proyectos.has(d.projectId) &&
-      !visible.compartidos.has(d.id)
+      !visible.compartidos.has(d.id) &&
+      !visible.propios.has(d.id)
     ) {
       throw new NotFoundException('No encontramos ese documento.');
     }
@@ -662,7 +687,11 @@ export class DocumentosService {
     roles: UserRole[],
     visible: Visibilidad | null,
   ) {
-    return esEditor(roles) || !!visible?.compartidos.has(d.id);
+    return (
+      esEditor(roles) ||
+      !!visible?.compartidos.has(d.id) ||
+      !!visible?.propios.has(d.id)
+    );
   }
 
   private async asegurarEnlace(d: ProjectDocumentEntity) {
@@ -779,10 +808,7 @@ export class DocumentosService {
     uid: string,
     roles: UserRole[],
   ) {
-    return (
-      roles.includes(UserRole.ADMIN) ||
-      (esEditor(roles) && d.createdByUid === uid)
-    );
+    return roles.includes(UserRole.ADMIN) || d.createdByUid === uid;
   }
 
   private resumen(
@@ -799,7 +825,8 @@ export class DocumentosService {
       compartidoConmigo:
         !!visible &&
         visible.compartidos.has(d.id) &&
-        !visible.proyectos.has(d.projectId),
+        !visible.proyectos.has(d.projectId) &&
+        !visible.propios.has(d.id),
       puedeEditar: this.puedeEditar(d, roles, visible),
       puedeEliminar: this.puedeEliminar(d, uid, roles),
     };

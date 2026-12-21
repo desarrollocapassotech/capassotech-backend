@@ -26,6 +26,8 @@ export type UpdateProjectDto = Partial<CreateProjectDto>;
 export interface ProjectDeliverableDto {
   name: string;
   dueDate: string;
+  /** Solo en las respuestas: cuándo se marcó como hecho (null = pendiente). */
+  completedAt?: string | null;
 }
 
 export interface ReplaceProjectDeliverablesDto {

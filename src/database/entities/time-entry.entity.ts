@@ -46,7 +46,13 @@ export class TimeEntryEntity {
   // Snapshot de "Story point estimate" tomado de Jira al cargar la hora (ver
   // JiraService.getIssueForProject). Solo informativo: no interviene en
   // ningún cálculo de facturación.
-  @Column({ name: 'story_points', type: 'numeric', precision: 6, scale: 2, nullable: true })
+  @Column({
+    name: 'story_points',
+    type: 'numeric',
+    precision: 6,
+    scale: 2,
+    nullable: true,
+  })
   storyPoints: string | null;
 
   @Column({
@@ -57,6 +63,15 @@ export class TimeEntryEntity {
     default: TaskBillingType.FEATURE,
   })
   taskBillingType: TaskBillingType;
+
+  // Nombre del tipo cuando es 'other' (lo escribe quien carga la hora). Null en los demás.
+  @Column({
+    name: 'task_type_label',
+    type: 'varchar',
+    length: 60,
+    nullable: true,
+  })
+  taskTypeLabel: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
