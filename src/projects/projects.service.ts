@@ -215,6 +215,7 @@ export class ProjectsService {
         jiraConnectionKey: dto.jiraConnectionKey ?? null,
         jiraIds: dto.jiraIds ?? [],
         ticketKey: this.claveDeTareas(dto.ticketKey),
+        ticketStart: this.primerNumero(dto.ticketStart),
         billableHoursLimit:
           dto.billableHoursLimit != null
             ? String(dto.billableHoursLimit)
@@ -264,6 +265,8 @@ export class ProjectsService {
       if (dto.jiraIds !== undefined) existing.jiraIds = dto.jiraIds;
       if (dto.ticketKey !== undefined)
         existing.ticketKey = this.claveDeTareas(dto.ticketKey);
+      if (dto.ticketStart !== undefined)
+        existing.ticketStart = this.primerNumero(dto.ticketStart);
       if (dto.billableHoursLimit !== undefined) {
         existing.billableHoursLimit =
           dto.billableHoursLimit == null
@@ -556,6 +559,22 @@ export class ProjectsService {
   }
 
   /** Clave de tareas en mayúsculas (VTO, FAK, PR); vacía o null, sin clave. */
+  private primerNumero(valor: unknown): number | null {
+    if (valor === undefined || valor === null || valor === '') return null;
+    const n = typeof valor === 'string' ? Number(valor) : valor;
+    if (
+      typeof n !== 'number' ||
+      !Number.isInteger(n) ||
+      n < 1 ||
+      n > 999999999
+    ) {
+      throw new BadRequestException(
+        'El primer número de las tareas tiene que ser un entero desde 1.',
+      );
+    }
+    return n;
+  }
+
   private claveDeTareas(valor: unknown): string | null {
     if (valor === undefined || valor === null) return null;
     if (typeof valor !== 'string')

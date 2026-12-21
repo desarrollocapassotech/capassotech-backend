@@ -27,6 +27,7 @@ import { TAMANIO_MAXIMO_IMAGEN } from '../documentos/documentos';
 import { TAMANIO_MAXIMO_ADJUNTO, contentDisposition } from './ticketera';
 import {
   ROLES_HABILITADOS,
+  ROLES_INTERNOS,
   TicketeraService,
   type DatosTicket,
 } from './ticketera.service';
@@ -59,10 +60,14 @@ export class TicketeraController {
     return this.ticketera.asignables(projectId, u);
   }
 
-  /** Busca un ticket por su código (VTO-12) para cargarle horas. */
+  /**
+   * Busca un ticket por su código (VTO-12) para cargarle horas. Lo usa Registrar horas, así que
+   * lo puede pedir cualquier usuario interno aunque no entre a Tareas.
+   */
   @Get('codigo/:codigo')
-  porCodigo(@Param('codigo') codigo: string, @CurrentUser() u: Usuario) {
-    return this.ticketera.porCodigo(codigo, u);
+  @Roles(...ROLES_INTERNOS)
+  porCodigo(@Param('codigo') codigo: string) {
+    return this.ticketera.porCodigo(codigo);
   }
 
   /** Imagen para la descripción o un comentario. */

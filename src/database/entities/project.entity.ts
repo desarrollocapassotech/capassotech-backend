@@ -1,4 +1,10 @@
-import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  PrimaryColumn,
+  UpdateDateColumn,
+} from 'typeorm';
 import type { BillableHoursCalculationConfig } from './client.entity';
 
 export type ProjectKind = 'cliente' | 'producto' | 'interno';
@@ -42,10 +48,23 @@ export class ProjectEntity {
   @Column({ name: 'ticket_key', type: 'text', nullable: true })
   ticketKey: string | null;
 
+  /**
+   * Primer número de las tareas nuevas (VTO-600): la numeración arranca acá aunque no se haya
+   * usado nada todavía, para no chocar con códigos que ya tienen horas. Null: desde 1.
+   */
+  @Column({ name: 'ticket_start', type: 'int', nullable: true })
+  ticketStart: number | null;
+
   @Column({ name: 'jira_ids', type: 'text', array: true, default: '{}' })
   jiraIds: string[];
 
-  @Column({ name: 'billable_hours_limit', type: 'numeric', precision: 12, scale: 2, nullable: true })
+  @Column({
+    name: 'billable_hours_limit',
+    type: 'numeric',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+  })
   billableHoursLimit: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
