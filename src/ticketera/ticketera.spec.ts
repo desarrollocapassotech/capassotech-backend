@@ -1,4 +1,11 @@
 import {
+  COLUMNAS_POR_DEFECTO,
+  categoriaDeEstado,
+  esCategoria,
+  fechasDeSprint,
+  nombreDeSprint,
+  nombreValido,
+  sumarDias,
   codigoDe,
   contentDisposition,
   esEstado,
@@ -179,5 +186,36 @@ describe('menciones en comentarios', () => {
     );
     const final = ponerMenciones(sanear(html), marca, menciones, new Map());
     expect(final).toBe('<p>@Juan @Mal</p>');
+  });
+});
+
+describe('ticketera: columnas y sprints', () => {
+  it('valida nombres', () => {
+    expect(nombreValido('  En   QA ', 40)).toBe('En QA');
+    expect(nombreValido('', 40)).toBeNull();
+    expect(nombreValido('x'.repeat(41), 40)).toBeNull();
+    expect(nombreValido(3, 40)).toBeNull();
+  });
+
+  it('categorías y estados', () => {
+    expect(esCategoria('hecho')).toBe(true);
+    expect(esCategoria('en_revision')).toBe(false);
+    expect(categoriaDeEstado('en_revision')).toBe('en_curso');
+    expect(categoriaDeEstado('por_hacer')).toBe('por_hacer');
+    expect(COLUMNAS_POR_DEFECTO.map((c) => c.nombre)).toEqual([
+      'Por hacer',
+      'En curso',
+      'En revisión',
+      'Hecho',
+    ]);
+  });
+
+  it('nombre y fechas del sprint', () => {
+    expect(nombreDeSprint('VTO', 3)).toBe('VTO Sprint 3');
+    expect(nombreDeSprint(null, 1)).toBe('Sprint 1');
+    expect(sumarDias('2026-12-21', 14)).toBe('2027-01-04');
+    expect(fechasDeSprint('2026-12-21', '2026-12-20')).not.toBeNull();
+    expect(fechasDeSprint('2026-12-21', '2026-12-21')).toBeNull();
+    expect(fechasDeSprint(null, '2026-12-01')).toBeNull();
   });
 });

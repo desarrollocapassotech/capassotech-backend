@@ -67,6 +67,22 @@ export class ProjectTicketEntity {
   @Column({ type: 'double precision', default: 0 })
   position: number;
 
+  /**
+   * Columna del tablero del proyecto. `status` es la categoría de esa columna (pendiente, en curso o
+   * terminada) y se actualiza sola al cambiar de columna. Null: todavía no se le asignó (tareas de
+   * antes de las columnas propias; se completa al abrir el tablero).
+   */
+  @Column({ name: 'column_id', type: 'text', nullable: true })
+  columnId: string | null;
+
+  /** Sprint donde está. Null: en el backlog. */
+  @Column({ name: 'sprint_id', type: 'text', nullable: true })
+  sprintId: string | null;
+
+  /** Orden en el backlog y en cada sprint (menor = más arriba). */
+  @Column({ type: 'double precision', default: 0 })
+  rank: number;
+
   @Column({ name: 'created_by_uid', type: 'text' })
   createdByUid: string;
 
@@ -138,6 +154,74 @@ export class ProjectTicketAttachmentEntity {
 
   @Column({ name: 'uploaded_by_name', type: 'text' })
   uploadedByName: string;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+}
+
+/** Categoría de una columna: dice si sus tareas están pendientes, en curso o terminadas. */
+export type CategoriaColumna = 'por_hacer' | 'en_curso' | 'hecho';
+
+// tracker.project_board_columns: las columnas del tablero de cada proyecto, editables.
+@Entity({ name: 'project_board_columns', schema: 'tracker' })
+@Index('project_board_columns_project_idx', ['projectId'])
+export class ProjectBoardColumnEntity {
+  @PrimaryColumn({ type: 'text' })
+  id: string;
+
+  @Column({ name: 'project_id', type: 'text' })
+  projectId: string;
+
+  @Column({ type: 'text' })
+  name: string;
+
+  @Column({ type: 'text', default: 'por_hacer' })
+  category: CategoriaColumna;
+
+  /** Orden de izquierda a derecha. */
+  @Column({ type: 'double precision', default: 0 })
+  position: number;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+}
+
+export type EstadoSprint = 'planificado' | 'activo' | 'cerrado';
+
+// tracker.project_sprints: sprints de cada proyecto, como en Jira. Uno activo a la vez.
+@Entity({ name: 'project_sprints', schema: 'tracker' })
+@Index('project_sprints_project_idx', ['projectId'])
+export class ProjectSprintEntity {
+  @PrimaryColumn({ type: 'text' })
+  id: string;
+
+  @Column({ name: 'project_id', type: 'text' })
+  projectId: string;
+
+  @Column({ type: 'text' })
+  name: string;
+
+  /** Objetivo del sprint (opcional). */
+  @Column({ type: 'text', default: '' })
+  goal: string;
+
+  @Column({ type: 'text', default: 'planificado' })
+  state: EstadoSprint;
+
+  /** AAAA-MM-DD */
+  @Column({ name: 'start_date', type: 'date', nullable: true })
+  startDate: string | null;
+
+  /** AAAA-MM-DD */
+  @Column({ name: 'end_date', type: 'date', nullable: true })
+  endDate: string | null;
+
+  /** Orden entre los planificados. */
+  @Column({ type: 'double precision', default: 0 })
+  position: number;
+
+  @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
+  completedAt: Date | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

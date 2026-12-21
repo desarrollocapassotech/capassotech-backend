@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 import sanitizeHtml from 'sanitize-html';
 import type {
+  CategoriaColumna,
   EstadoTicket,
   PrioridadTicket,
   TipoTicket,
@@ -218,4 +219,64 @@ export function ponerMenciones(
     if (!nombre) return m.label ? escapar(`@${m.label}`) : '';
     return `<span data-type="mention" data-id="${escapar(m.id)}">@${escapar(nombre)}</span>`;
   });
+}
+
+// ---------- Columnas del tablero y sprints ----------
+
+export const CATEGORIAS: CategoriaColumna[] = [
+  'por_hacer',
+  'en_curso',
+  'hecho',
+];
+export const esCategoria = (v: unknown): v is CategoriaColumna =>
+  typeof v === 'string' && (CATEGORIAS as string[]).includes(v);
+
+/** Columnas con las que arranca el tablero de cada proyecto (las de antes, que eran fijas). */
+export const COLUMNAS_POR_DEFECTO: Array<{
+  nombre: string;
+  categoria: CategoriaColumna;
+}> = [
+  { nombre: 'Por hacer', categoria: 'por_hacer' },
+  { nombre: 'En curso', categoria: 'en_curso' },
+  { nombre: 'En revisión', categoria: 'en_curso' },
+  { nombre: 'Hecho', categoria: 'hecho' },
+];
+
+export const LARGO_MAXIMO_COLUMNA = 40;
+export const MAXIMO_COLUMNAS = 12;
+export const LARGO_MAXIMO_SPRINT = 80;
+export const LARGO_MAXIMO_OBJETIVO = 500;
+/** Duración de un sprint nuevo si no se eligen las fechas. */
+export const DIAS_SPRINT = 14;
+
+/** Nombre de columna o sprint: sin espacios de más, no vacío y hasta `largo` caracteres. */
+export function nombreValido(valor: unknown, largo: number): string | null {
+  if (typeof valor !== 'string') return null;
+  const limpio = valor.replace(/\s+/g, ' ').trim();
+  return limpio && limpio.length <= largo ? limpio : null;
+}
+
+/** La categoría de la columna a la que va una tarea según su estado (en revisión está en curso). */
+export const categoriaDeEstado = (e: EstadoTicket): CategoriaColumna =>
+  e === 'en_revision' ? 'en_curso' : e;
+
+/** Nombre que se le propone a un sprint nuevo: "VTO Sprint 3". */
+export const nombreDeSprint = (clave: string | null, numero: number) =>
+  `${clave ? `${clave} ` : ''}Sprint ${numero}`;
+
+/** AAAA-MM-DD sumándole días (en UTC, sin corrimientos por zona horaria). */
+export function sumarDias(dia: string, dias: number): string {
+  const d = new Date(`${dia}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + dias);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Las fechas de un sprint: el fin no puede ser antes del inicio. */
+export function fechasDeSprint(
+  inicio: string | null,
+  fin: string | null,
+): string | null {
+  if (inicio && fin && fin < inicio)
+    return 'El sprint no puede terminar antes de empezar.';
+  return null;
 }

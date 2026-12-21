@@ -46,6 +46,7 @@ import {
   TAMANIO_MAXIMO_ADJUNTO,
   TAMANIO_MAXIMO_COMENTARIO,
   CLAVE_VALIDA,
+  categoriaDeEstado,
   codigoDe,
   esEstado,
   esPrioridad,
@@ -67,6 +68,7 @@ import {
   textoPlano,
   type DatosAviso,
 } from './ticketera.templates';
+import { TableroService } from './tablero.service';
 
 /** Ven y trabajan los tickets de todos los proyectos. */
 export const ROLES_TODOS = [
@@ -104,6 +106,12 @@ export interface DatosTicket {
   assigneeId?: unknown;
   dueDate?: unknown;
   position?: unknown;
+  /** Columna del tablero (define el estado). */
+  columnId?: unknown;
+  /** Sprint; null: al backlog. */
+  sprintId?: unknown;
+  /** Orden en el backlog o el sprint. */
+  rank?: unknown;
 }
 
 export interface ResumenTicket {
@@ -119,6 +127,11 @@ export interface ResumenTicket {
   assigneeName: string | null;
   dueDate: string | null;
   position: number;
+  columnId: string | null;
+  /** Nombre de la columna del tablero donde está (su estado). */
+  columnName: string | null;
+  sprintId: string | null;
+  rank: number;
   createdByName: string;
   updatedByName: string | null;
   createdAt: Date;
@@ -165,7 +178,7 @@ export interface Asignable {
   enProyecto: boolean;
 }
 
-interface Acceso {
+export interface Acceso {
   uid: string;
   nombre: string;
   esAdmin: boolean;
@@ -195,6 +208,7 @@ export class TicketeraService {
     private readonly correo: ResendService,
     private readonly config: ConfigService,
     @Inject(FIREBASE_ADMIN) private readonly firebaseApp: App,
+    private readonly tablero: TableroService,
   ) {}
 
   // ---------- Lectura ----------
@@ -218,10 +232,20 @@ export class TicketeraService {
       if (a.proyectos.size === 0) return [];
       where = { projectId: In([...a.proyectos]) };
     }
-    const lista = await this.tickets.find({
-      where,
-      order: { position: 'ASC', createdAt: 'DESC' },
-    });
+    const buscar = () =>
+      this.tickets.find({
+        where,
+        order: { position: 'ASC', createdAt: 'DESC' },
+      });
+    let lista = await buscar();
+    // Tareas sin columna (de antes de las columnas propias): se ubican y se vuelven a leer.
+    const sinColumna = [
+      ...new Set(lista.filter((t) => !t.columnId).map((t) => t.projectId)),
+    ];
+    if (sinColumna.length > 0) {
+      for (const id of sinColumna) await this.tablero.asegurarColumnas(id);
+      lista = await buscar();
+    }
     return this.resumenes(lista);
   }
 
@@ -287,13 +311,23 @@ export class TicketeraService {
     t.title = title;
     t.descriptionHtml = this.descripcion(datos.descriptionHtml);
     t.type = datos.type === undefined ? 'tarea' : this.tipo(datos.type);
-    t.status =
-      datos.status === undefined ? 'por_hacer' : this.estado(datos.status);
+    const col = await this.tablero.columnaPara(projectId, {
+      columnId: datos.columnId,
+      status:
+        datos.status === undefined ? 'por_hacer' : this.estado(datos.status),
+    });
+    t.columnId = col.id;
+    t.status = col.category;
+    t.sprintId =
+      datos.sprintId === undefined
+        ? null
+        : await this.tablero.sprintPara(projectId, datos.sprintId);
+    t.rank = await this.tablero.finDeLista(projectId, t.sprintId);
     t.priority =
       datos.priority === undefined ? 'media' : this.prioridad(datos.priority);
     t.assigneeId = await this.responsable(datos.assigneeId ?? null);
     t.dueDate = this.fecha(datos.dueDate) ?? null;
-    t.position = await this.alFinal(t.status);
+    t.position = await this.tablero.finDeColumna(col.id);
     t.createdByUid = a.uid;
     t.createdByName = a.nombre;
     t.updatedByName = null;
@@ -343,11 +377,19 @@ export class TicketeraService {
   ): Promise<DetalleTicket> {
     const a = await this.acceso(autor);
     const t = await this.cargar(id, a);
-    const antes = { status: t.status, assigneeId: t.assigneeId };
+    const antes = {
+      status: t.status,
+      assigneeId: t.assigneeId,
+      columnId: t.columnId,
+      sprintId: t.sprintId,
+    };
     let cambio = false;
 
     if (datos.projectId !== undefined && datos.projectId !== t.projectId) {
       t.projectId = await this.proyectoValido(datos.projectId, a);
+      // En el otro tablero: la primera columna de la misma categoría, y al backlog.
+      t.columnId = null;
+      t.sprintId = null;
       cambio = true;
     }
     if (datos.title !== undefined) {
@@ -375,18 +417,43 @@ export class TicketeraService {
       t.dueDate = fecha;
       cambio = true;
     }
-    if (datos.status !== undefined) {
-      t.status = this.estado(datos.status);
-      cambio = true;
+    // Columna: la pedida; si solo vino el estado, la primera de esa categoría (si cambió).
+    const estadoPedido =
+      datos.status === undefined ? undefined : this.estado(datos.status);
+    if (
+      datos.columnId !== undefined ||
+      !t.columnId ||
+      (estadoPedido !== undefined &&
+        categoriaDeEstado(estadoPedido) !== categoriaDeEstado(t.status))
+    ) {
+      const col = await this.tablero.columnaPara(t.projectId, {
+        columnId: datos.columnId,
+        status: estadoPedido ?? t.status,
+      });
+      t.columnId = col.id;
+      t.status = col.category;
     }
+    if (t.columnId !== antes.columnId) cambio = true;
     if (datos.position !== undefined) {
       const posicion = posicionValida(datos.position);
       if (posicion === null)
         throw new BadRequestException('La posición no es válida.');
       t.position = posicion;
-    } else if (t.status !== antes.status) {
+    } else if (t.columnId !== antes.columnId) {
       // Pasó a otra columna sin decir dónde: va al final.
-      t.position = await this.alFinal(t.status);
+      t.position = await this.tablero.finDeColumna(t.columnId as string);
+    }
+    if (datos.sprintId !== undefined) {
+      t.sprintId = await this.tablero.sprintPara(t.projectId, datos.sprintId);
+    }
+    if (t.sprintId !== antes.sprintId) cambio = true;
+    if (datos.rank !== undefined) {
+      const lugar = posicionValida(datos.rank);
+      if (lugar === null)
+        throw new BadRequestException('El lugar en la lista no es válido.');
+      t.rank = lugar;
+    } else if (t.sprintId !== antes.sprintId) {
+      t.rank = await this.tablero.finDeLista(t.projectId, t.sprintId);
     }
     if (cambio) t.updatedByName = a.nombre;
     await this.tickets.save(t);
@@ -580,7 +647,7 @@ export class TicketeraService {
 
   // ---------- Permisos ----------
 
-  private async acceso(autor: Autor): Promise<Acceso> {
+  async acceso(autor: Autor): Promise<Acceso> {
     const perfil = await this.auth.getProfile(autor.uid, autor.email);
     const roles = perfil.roles;
     const colaborador = await this.colaboradores.findOneBy({
@@ -611,7 +678,7 @@ export class TicketeraService {
     return { ...base, proyectos };
   }
 
-  private puedeVer(a: Acceso, projectId: string) {
+  puedeVer(a: Acceso, projectId: string) {
     return a.proyectos === null || a.proyectos.has(projectId);
   }
 
@@ -726,16 +793,6 @@ export class TicketeraService {
     return c.id;
   }
 
-  private async alFinal(status: EstadoTicket): Promise<number> {
-    const raw = await this.tickets
-      .createQueryBuilder('t')
-      .select('MAX(t.position)', 'max')
-      .where('t.status = :status', { status })
-      .getRawOne<{ max: number | string | null }>();
-    const max = raw?.max == null ? null : Number(raw.max);
-    return max === null || !Number.isFinite(max) ? 0 : Math.floor(max) + 1;
-  }
-
   // ---------- Armado de respuestas ----------
 
   private async resumenes(
@@ -748,17 +805,22 @@ export class TicketeraService {
         lista.map((t) => t.assigneeId).filter((x): x is string => !!x),
       ),
     ];
-    const [nombres, horas, comentarios, adjuntos] = await Promise.all([
-      responsables.length
-        ? this.colaboradores.find({
-            where: { id: In(responsables) },
-            select: { id: true, name: true },
-          })
-        : Promise.resolve([] as CollaboratorEntity[]),
-      this.horasDe(lista),
-      this.contar(this.comentarios, ids),
-      this.contar(this.adjuntos, ids),
-    ]);
+    const columnas = [
+      ...new Set(lista.map((t) => t.columnId).filter((x): x is string => !!x)),
+    ];
+    const [nombres, horas, comentarios, adjuntos, nombreColumna] =
+      await Promise.all([
+        responsables.length
+          ? this.colaboradores.find({
+              where: { id: In(responsables) },
+              select: { id: true, name: true },
+            })
+          : Promise.resolve([] as CollaboratorEntity[]),
+        this.horasDe(lista),
+        this.contar(this.comentarios, ids),
+        this.contar(this.adjuntos, ids),
+        this.tablero.nombresDeColumnas(columnas),
+      ]);
     const nombre = new Map(nombres.map((c) => [c.id, c.name]));
     return lista.map((t) => {
       const codigo = t.codigo;
@@ -775,6 +837,10 @@ export class TicketeraService {
         assigneeName: t.assigneeId ? (nombre.get(t.assigneeId) ?? null) : null,
         dueDate: t.dueDate,
         position: Number(t.position),
+        columnId: t.columnId,
+        columnName: t.columnId ? (nombreColumna.get(t.columnId) ?? null) : null,
+        sprintId: t.sprintId,
+        rank: Number(t.rank),
         createdByName: t.createdByName,
         updatedByName: t.updatedByName,
         createdAt: t.createdAt,
