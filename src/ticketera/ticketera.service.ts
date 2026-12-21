@@ -22,6 +22,7 @@ import { ResendService } from '../common/resend.service';
 import {
   CollaboratorEntity,
   ProjectCollaboratorEntity,
+  ProjectCollaboratorRole,
   ProjectEntity,
   ProjectTicketAttachmentEntity,
   ProjectTicketCommentEntity,
@@ -193,6 +194,10 @@ export interface Acceso {
   colaboradorId: string | null;
   /** null: todos los proyectos. */
   proyectos: Set<string> | null;
+  /** QA: puede completar sprints, como el admin y el PM del proyecto. */
+  esQa: boolean;
+  /** Proyectos de los que es PM. */
+  pmDe: Set<string>;
 }
 
 @Injectable()
@@ -671,10 +676,21 @@ export class TicketeraService {
       userId: autor.uid,
     });
     const nombre = colaborador?.name || perfil.name || autor.email || 'Alguien';
+    const asignaciones = colaborador
+      ? await this.asignaciones.find({
+          where: { collaboratorId: colaborador.id },
+        })
+      : [];
     const base = {
       uid: autor.uid,
       nombre,
       esAdmin: roles.includes(UserRole.ADMIN),
+      esQa: roles.includes(UserRole.QA_TESTER),
+      pmDe: new Set(
+        asignaciones
+          .filter((x) => x.role === ProjectCollaboratorRole.MANAGER)
+          .map((x) => x.projectId),
+      ),
       colaboradorId: colaborador?.id ?? null,
     };
     if (!roles.some((r) => ROLES_HABILITADOS.includes(r))) {
@@ -685,14 +701,13 @@ export class TicketeraService {
     if (!roles.some((r) => ROLES_MIEMBROS.includes(r))) {
       throw new ForbiddenException('No tenés acceso a las tareas.');
     }
-    const proyectos = new Set<string>();
-    if (colaborador) {
-      const asignaciones = await this.asignaciones.find({
-        where: { collaboratorId: colaborador.id },
-      });
-      asignaciones.forEach((x) => proyectos.add(x.projectId));
-    }
+    const proyectos = new Set(asignaciones.map((x) => x.projectId));
     return { ...base, proyectos };
+  }
+
+  /** Completar un sprint: solo el admin, QA o el PM del proyecto. */
+  puedeCompletarSprint(a: Acceso, projectId: string) {
+    return a.esAdmin || a.esQa || a.pmDe.has(projectId);
   }
 
   puedeVer(a: Acceso, projectId: string) {

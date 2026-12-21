@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -393,8 +394,13 @@ export class TableroService {
     id: string,
     moverA: unknown,
     puedeVer: PuedeVer,
+    puedeCompletar: PuedeVer,
   ): Promise<{ sprint: Sprint; terminadas: number; movidas: number }> {
     const s = await this.cargarSprint(id, puedeVer);
+    if (!puedeCompletar(s.projectId))
+      throw new ForbiddenException(
+        'Solo el admin, QA o el PM del proyecto pueden completar el sprint.',
+      );
     if (s.state !== 'activo')
       throw new BadRequestException('Ese sprint no está en curso.');
     let destino: ProjectSprintEntity | null = null;
