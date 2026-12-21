@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { CollaboratorsModule } from '../collaborators/collaborators.module';
 import {
+  CcCashflowAlertEntity,
   CcConfigEntity,
   CcOwnerWithdrawalEntity,
   CcWithdrawalReminderEntity,
@@ -34,6 +35,7 @@ import { ResendService } from '../common/resend.service';
       CcConfigEntity,
       CcOwnerWithdrawalEntity,
       CcWithdrawalReminderEntity,
+      CcCashflowAlertEntity,
       CcDueReminderEntity,
       CcPendingDigestSendEntity,
       CcMovementEntity,

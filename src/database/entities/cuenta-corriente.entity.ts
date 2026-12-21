@@ -322,6 +322,18 @@ export class CcOwnerWithdrawalEntity {
   updatedAt: Date;
 }
 
+// tracker.cc_cashflow_alerts: un registro por revisión del flujo de los próximos meses en la que se
+// avisó que daba negativo (el día de la revisión). Evita repetir el email si el cron corre dos veces.
+@Entity({ name: 'cc_cashflow_alerts', schema: 'tracker' })
+export class CcCashflowAlertEntity {
+  /** yyyy-MM-dd de la revisión. */
+  @PrimaryColumn({ name: 'send_date', type: 'date' })
+  sendDate: string;
+
+  @CreateDateColumn({ name: 'sent_at', type: 'timestamptz' })
+  sentAt: Date;
+}
+
 // tracker.cc_withdrawal_reminders: un registro por aviso mensual del retiro del dueño ya mandado (el
 // mes del retiro). Evita repetir el email si el cron corre dos veces.
 @Entity({ name: 'cc_withdrawal_reminders', schema: 'tracker' })

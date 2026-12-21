@@ -208,3 +208,50 @@ export function buildRetiroHtml(r: ResumenRetiro, urlBase: string): string {
       boton(url, 'Cargar el retiro'),
   });
 }
+
+/** Un mes del flujo de los próximos meses, en ARS. */
+export interface FlujoDelMes {
+  mes: string;
+  ingresos: number;
+  egresos: number;
+  flujoNeto: number;
+}
+
+export function flujoNegativoSubject(meses: FlujoDelMes[]): string {
+  const negativos = meses.filter((m) => m.flujoNeto < 0).map((m) => mesLargo(m.mes));
+  return negativos.length === 1
+    ? `Flujo de caja negativo en ${negativos[0]}`
+    : `Flujo de caja negativo en ${negativos.slice(0, -1).join(', ')} y ${negativos[negativos.length - 1]}`;
+}
+
+/** Aviso de que el flujo proyectado de algún mes que viene da negativo, con los meses revisados. */
+export function buildFlujoNegativoHtml(meses: FlujoDelMes[], urlBase: string): string {
+  const celda = (valor: string, estilo = '') =>
+    `<td style="padding:8px 0 8px 12px; font-size:14px; text-align:right; white-space:nowrap; color:#111827;${estilo}">${escapeHtml(valor)}</td>`;
+  const filas = meses
+    .map((m) => {
+      const negativo = m.flujoNeto < 0;
+      return `
+    <tr style="border-bottom:1px solid #f3f4f6;${negativo ? ' background:#fef2f2;' : ''}">
+      <td style="padding:8px 0 8px ${negativo ? 8 : 0}px; font-size:14px; color:#374151; text-transform:capitalize;">${escapeHtml(mesLargo(m.mes))}</td>
+      ${celda(dinero(m.ingresos, 'ARS'))}
+      ${celda(dinero(m.egresos, 'ARS'))}
+      ${celda(dinero(m.flujoNeto, 'ARS'), negativo ? ' color:#b91c1c; font-weight:700; padding-right:8px;' : ' font-weight:600;')}
+    </tr>`;
+    })
+    .join('');
+  const encabezado = (texto: string, derecha = true) =>
+    `<th style="padding:0 0 8px ${derecha ? 12 : 0}px; font-size:11px; font-weight:600; letter-spacing:0.06em; text-transform:uppercase; color:#9ca3af; text-align:${derecha ? 'right' : 'left'};">${texto}</th>`;
+  return buildEmailShell({
+    eyebrow: 'Flujo de caja',
+    title: flujoNegativoSubject(meses),
+    intro: 'Según lo proyectado, en estos meses sale más plata de la que entra. Montos en pesos, al TC de cada mes.',
+    bodyHtml:
+      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">` +
+      `<tr style="border-bottom:1px solid #e5e7eb;">${encabezado('Mes', false)}${encabezado('Ingresos')}${encabezado('Egresos')}${encabezado('Flujo neto')}</tr>` +
+      filas +
+      `</table>` +
+      boton(`${urlBase.replace(/\/$/, '')}/admin`, 'Ver el flujo de caja'),
+  });
+}
+
