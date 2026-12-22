@@ -142,6 +142,8 @@ export interface ResumenTicket {
   columnName: string | null;
   sprintId: string | null;
   rank: number;
+  /** Usuario que la creó (para mostrar su foto). */
+  createdByUid: string;
   createdByName: string;
   updatedByName: string | null;
   createdAt: Date;
@@ -893,6 +895,7 @@ export class TicketeraService {
         columnName: t.columnId ? (nombreColumna.get(t.columnId) ?? null) : null,
         sprintId: t.sprintId,
         rank: Number(t.rank),
+        createdByUid: t.createdByUid,
         createdByName: t.createdByName,
         updatedByName: t.updatedByName,
         createdAt: t.createdAt,
