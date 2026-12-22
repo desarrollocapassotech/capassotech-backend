@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, LessThan, Repository } from 'typeorm';
+import { In, IsNull, LessThan, Repository } from 'typeorm';
 import {
   CollaboratorEntity,
   McpClientEntity,
@@ -47,11 +47,11 @@ export interface Tokens {
 export interface Conexion {
   id: string;
   app: string;
+  origen: 'claude_code' | 'claude_ai';
   usuario: string | null;
-  email: string | null;
+  foto: string | null;
   creada: Date;
   ultimoUso: Date | null;
-  esMia: boolean;
 }
 
 export const ALCANCE = 'tareas';
@@ -382,27 +382,42 @@ export class OAuthService {
 
   // ---------- Conexiones (pantalla del tracker) ----------
 
-  /** Las conexiones activas del usuario; el admin, con `todas`, las de todos. */
-  async listar(autor: Autor, todas: boolean): Promise<Conexion[]> {
-    const a = await this.esAdmin(autor);
-    const where =
-      todas && a
-        ? { status: 'activa' as const }
-        : { status: 'activa' as const, userUid: autor.uid };
+  /** Todas las conexiones activas, solo para el admin (tarjeta de solo lectura del panel). */
+  async listar(autor: Autor): Promise<Conexion[]> {
+    if (!(await this.esAdmin(autor))) {
+      throw new ForbiddenException(
+        'Solo el admin ve las conexiones con Claude.',
+      );
+    }
     const filas = await this.conexiones.find({
-      where,
+      where: { status: 'activa' },
       order: { lastUsedAt: { direction: 'DESC', nulls: 'LAST' } },
       take: 500,
     });
-    return filas.map((c) => ({
-      id: c.id,
-      app: c.clientName,
-      usuario: c.userName,
-      email: c.userEmail,
-      creada: c.approvedAt ?? c.createdAt,
-      ultimoUso: c.lastUsedAt,
-      esMia: c.userUid === autor.uid,
-    }));
+    const uids = [
+      ...new Set(filas.map((c) => c.userUid).filter((x): x is string => !!x)),
+    ];
+    const personas = uids.length
+      ? await this.colaboradores.find({
+          where: { userId: In(uids) },
+          select: { userId: true, name: true, profileImageUrl: true },
+        })
+      : [];
+    const porUid = new Map(personas.map((p) => [p.userId, p]));
+    return filas.map((c) => {
+      const p = c.userUid ? porUid.get(c.userUid) : undefined;
+      return {
+        id: c.id,
+        app: c.clientName,
+        origen: destinoDe(c.redirectUri).startsWith('Claude Code')
+          ? 'claude_code'
+          : 'claude_ai',
+        usuario: p?.name ?? c.userName,
+        foto: p?.profileImageUrl ?? null,
+        creada: c.approvedAt ?? c.createdAt,
+        ultimoUso: c.lastUsedAt,
+      };
+    });
   }
 
   /** Revoca una conexión propia (o cualquiera, si es admin). Claude deja de poder usarla al toque. */
