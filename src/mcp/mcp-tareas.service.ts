@@ -1,0 +1,721 @@
+import {
+  BadRequestException,
+  HttpException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, Repository } from 'typeorm';
+import {
+  CollaboratorEntity,
+  ProjectEntity,
+  ProjectTicketEntity,
+  type TipoTicket,
+} from '../database/entities';
+import { TableroService } from '../ticketera/tablero.service';
+import {
+  ESTADOS,
+  NOMBRE_ESTADO,
+  NOMBRE_PRIORIDAD,
+  PRIORIDADES,
+  TIPOS,
+} from '../ticketera/ticketera';
+import {
+  TicketeraService,
+  type Acceso,
+  type Autor,
+  type DatosTicket,
+} from '../ticketera/ticketera.service';
+import {
+  dia,
+  htmlATexto,
+  markdownAHtml,
+  normalizar,
+  referenciaDeTarea,
+} from './mcp';
+
+/** Resultado de una herramienta: texto corto para Claude. */
+export interface Resultado {
+  texto: string;
+  error?: boolean;
+}
+
+type Args = Record<string, unknown>;
+
+const ENUM_ESTADO = ['por_hacer', 'en_curso', 'en_revision', 'hecho'];
+const ENUM_TIPO = TIPOS as string[];
+const ENUM_PRIORIDAD = PRIORIDADES as string[];
+
+const camposTarea = {
+  titulo: { type: 'string' },
+  tipo: { type: 'string', enum: ENUM_TIPO },
+  descripcion: { type: 'string', description: 'markdown' },
+  responsable: { type: 'string', description: 'nombre, "yo" o "" para nadie' },
+  prioridad: { type: 'string', enum: ENUM_PRIORIDAD },
+  estado: {
+    type: 'string',
+    description: 'columna del tablero o por_hacer|en_curso|en_revision|hecho',
+  },
+  estimadas: { type: 'number', description: 'horas' },
+  vence: { type: 'string', description: 'AAAA-MM-DD' },
+};
+
+/**
+ * Las herramientas del MCP. Pocas, con descripciones y respuestas cortas para gastar pocos tokens:
+ * listas de una línea por tarea y el detalle completo solo al pedir una tarea.
+ */
+export const HERRAMIENTAS = [
+  {
+    name: 'proyectos',
+    description: 'Proyectos que podés ver: clave, nombre y repos de GitHub.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'buscar',
+    description:
+      'Lista tareas (código · estado · responsable · título). Por defecto, abiertas y recientes primero.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        texto: { type: 'string', description: 'en título o código' },
+        proyecto: { type: 'string', description: 'clave (GYM) o nombre' },
+        estado: {
+          type: 'string',
+          description:
+            'abiertas (defecto), todas, una columna o por_hacer|en_curso|en_revision|hecho',
+        },
+        tipo: { type: 'string', enum: ENUM_TIPO },
+        mias: { type: 'boolean', description: 'asignadas a mí' },
+        padre: {
+          type: 'string',
+          description: 'código de épica o historia: sus hijas',
+        },
+        limite: { type: 'integer', description: 'defecto 15, máx 50' },
+        desde: { type: 'integer' },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'ver',
+    description:
+      'Detalle de una tarea por código (GYM-12) o link: descripción, épica/historia, subtareas, comentarios, repos y commits/PR.',
+    inputSchema: {
+      type: 'object',
+      properties: { tarea: { type: 'string' } },
+      required: ['tarea'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'crear',
+    description:
+      'Crea una o varias tareas en un proyecto. Para armar épica > historias > subtareas en una llamada, poné ref a cada una y padreRef en las hijas. padre = código de una tarea existente.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+        tareas: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            properties: {
+              ...camposTarea,
+              padre: { type: 'string' },
+              ref: { type: 'string' },
+              padreRef: { type: 'string' },
+            },
+            required: ['titulo'],
+          },
+        },
+      },
+      required: ['proyecto', 'tareas'],
+    },
+  },
+  {
+    name: 'actualizar',
+    description:
+      'Cambia una tarea (estado, responsable, campos) y/o le agrega un comentario. Solo manda lo que cambia.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        comentario: { type: 'string', description: 'markdown' },
+        ...camposTarea,
+        padre: { type: 'string', description: 'código, "" para sacarla' },
+      },
+      required: ['tarea'],
+    },
+  },
+];
+
+const NOMBRE_CORTO: Record<TipoTicket, string> = {
+  epica: 'Épica',
+  historia: 'HU',
+  desarrollo: 'Desarrollo',
+  bug: 'Bug',
+  testing: 'Testing',
+  reunion: 'Reunión',
+  analisis: 'Análisis',
+};
+
+const SINONIMOS_TIPO: Record<string, TipoTicket> = {
+  epica: 'epica',
+  historia: 'historia',
+  'historia de usuario': 'historia',
+  hu: 'historia',
+  desarrollo: 'desarrollo',
+  tarea: 'desarrollo',
+  bug: 'bug',
+  testing: 'testing',
+  test: 'testing',
+  reunion: 'reunion',
+  analisis: 'analisis',
+};
+
+const texto = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+
+@Injectable()
+export class McpTareasService {
+  constructor(
+    private readonly ticketera: TicketeraService,
+    private readonly tablero: TableroService,
+    @InjectRepository(ProjectTicketEntity)
+    private readonly tickets: Repository<ProjectTicketEntity>,
+    @InjectRepository(ProjectEntity)
+    private readonly proyectosRepo: Repository<ProjectEntity>,
+    @InjectRepository(CollaboratorEntity)
+    private readonly colaboradores: Repository<CollaboratorEntity>,
+  ) {}
+
+  /** Corre una herramienta. Los errores de permisos o validación vuelven como texto para Claude. */
+  async ejecutar(nombre: string, args: Args, autor: Autor): Promise<Resultado> {
+    try {
+      switch (nombre) {
+        case 'proyectos':
+          return { texto: await this.proyectos(autor) };
+        case 'buscar':
+          return { texto: await this.buscar(args, autor) };
+        case 'ver':
+          return { texto: await this.ver(args, autor) };
+        case 'crear':
+          return await this.crear(args, autor);
+        case 'actualizar':
+          return { texto: await this.actualizar(args, autor) };
+        default:
+          return { texto: `Herramienta desconocida: ${nombre}`, error: true };
+      }
+    } catch (e) {
+      if (e instanceof HttpException) return { texto: e.message, error: true };
+      throw e;
+    }
+  }
+
+  // ---------- proyectos ----------
+
+  private async visibles(a: Acceso): Promise<ProjectEntity[]> {
+    if (a.proyectos && a.proyectos.size === 0) return [];
+    const lista = await this.proyectosRepo.find({
+      where: a.proyectos
+        ? { id: In([...a.proyectos]), active: true }
+        : { active: true },
+      select: { id: true, name: true, ticketKey: true, githubRepos: true },
+    });
+    return lista.sort(
+      (x, y) =>
+        (x.ticketKey ?? '~').localeCompare(y.ticketKey ?? '~') ||
+        x.name.localeCompare(y.name),
+    );
+  }
+
+  async proyectos(autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const lista = await this.visibles(a);
+    if (lista.length === 0) return 'No tenés proyectos asignados.';
+    return lista
+      .map((p) => {
+        const repos = p.githubRepos?.length
+          ? ` · ${p.githubRepos.join(', ')}`
+          : '';
+        return `${p.ticketKey ?? '(sin clave)'} · ${p.name}${repos}`;
+      })
+      .join('\n');
+  }
+
+  private async proyecto(valor: unknown, a: Acceso): Promise<ProjectEntity> {
+    const v = texto(valor);
+    if (!v)
+      throw new BadRequestException('Falta el proyecto (clave o nombre).');
+    const lista = await this.visibles(a);
+    const n = normalizar(v);
+    const exacto =
+      lista.find((p) => p.ticketKey && p.ticketKey === v.toUpperCase()) ??
+      lista.find((p) => normalizar(p.name) === n);
+    if (exacto) return exacto;
+    const parecidos = lista.filter((p) => normalizar(p.name).includes(n));
+    if (parecidos.length === 1) return parecidos[0];
+    const opciones = (parecidos.length ? parecidos : lista)
+      .slice(0, 15)
+      .map((p) => p.ticketKey ?? p.name)
+      .join(', ');
+    throw new BadRequestException(
+      `${parecidos.length > 1 ? 'Varios proyectos coinciden' : 'Proyecto no encontrado'}: ${v}. Opciones: ${opciones}`,
+    );
+  }
+
+  // ---------- buscar ----------
+
+  async buscar(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const limite = Math.min(50, Math.max(1, Number(args.limite) || 15));
+    const desde = Math.max(0, Number(args.desde) || 0);
+    const qb = this.tickets.createQueryBuilder('t');
+    if (a.proyectos) {
+      if (a.proyectos.size === 0) return 'No tenés proyectos asignados.';
+      qb.andWhere('t.project_id IN (:...ids)', { ids: [...a.proyectos] });
+    }
+    let projectId: string | null = null;
+    if (texto(args.proyecto)) {
+      projectId = (await this.proyecto(args.proyecto, a)).id;
+      qb.andWhere('t.project_id = :pid', { pid: projectId });
+    }
+    const estado = normalizar(texto(args.estado) || 'abiertas');
+    if (estado === 'abiertas') {
+      qb.andWhere("t.status <> 'hecho'");
+    } else if (estado !== 'todas') {
+      const categoria = this.categoria(estado);
+      if (categoria) {
+        qb.andWhere('t.status = :estado', { estado: categoria });
+      } else if (projectId) {
+        const col = (await this.columnas(projectId, a)).find(
+          (c) => normalizar(c.nombre) === estado,
+        );
+        if (!col)
+          throw new BadRequestException(
+            `Estado no válido: ${args.estado as string}.`,
+          );
+        qb.andWhere('t.column_id = :col', { col: col.id });
+      } else {
+        throw new BadRequestException(
+          'Estado: abiertas, todas o por_hacer|en_curso|en_revision|hecho (una columna, solo con proyecto).',
+        );
+      }
+    }
+    if (texto(args.tipo))
+      qb.andWhere('t.type = :tipo', { tipo: this.tipo(args.tipo) });
+    if (args.mias === true) {
+      if (!a.colaboradorId) return 'Sin resultados.';
+      qb.andWhere('t.assignee_id = :yo', { yo: a.colaboradorId });
+    }
+    if (texto(args.padre)) {
+      const padre = await this.tarea(args.padre, a);
+      qb.andWhere('t.parent_id = :padre', { padre: padre.id });
+    }
+    const q = texto(args.texto);
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      qb.andWhere('(t.title ILIKE :q OR t.codigo ILIKE :q)', { q: like });
+    }
+    const filas = await qb
+      .orderBy('t.updated_at', 'DESC')
+      .skip(desde)
+      .take(limite + 1)
+      .getMany();
+    if (filas.length === 0) return 'Sin resultados.';
+    const hayMas = filas.length > limite;
+    const lineas = await this.lineas(filas.slice(0, limite));
+    if (hayMas) lineas.push(`(hay más: desde=${desde + limite})`);
+    return lineas.join('\n');
+  }
+
+  /** Una línea por tarea: código · estado · responsable · tipo: título. */
+  private async lineas(lista: ProjectTicketEntity[]): Promise<string[]> {
+    const responsables = [
+      ...new Set(
+        lista.map((t) => t.assigneeId).filter((x): x is string => !!x),
+      ),
+    ];
+    const columnas = [
+      ...new Set(lista.map((t) => t.columnId).filter((x): x is string => !!x)),
+    ];
+    const [personas, nombresCol] = await Promise.all([
+      responsables.length
+        ? this.colaboradores.find({
+            where: { id: In(responsables) },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as CollaboratorEntity[]),
+      this.tablero.nombresDeColumnas(columnas),
+    ]);
+    const nombre = new Map(personas.map((p) => [p.id, p.name]));
+    return lista.map((t) => {
+      const estado =
+        (t.columnId && nombresCol.get(t.columnId)) || NOMBRE_ESTADO[t.status];
+      const resp = (t.assigneeId && nombre.get(t.assigneeId)) || 'sin asignar';
+      const tipo = t.type === 'desarrollo' ? '' : `${NOMBRE_CORTO[t.type]}: `;
+      return `${t.codigo} · ${estado} · ${resp} · ${tipo}${t.title}`;
+    });
+  }
+
+  // ---------- ver ----------
+
+  async ver(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    const d = await this.ticketera.detalle(t.id, autor);
+    const [p, hijas, cadena] = await Promise.all([
+      this.proyectosRepo.findOne({
+        where: { id: t.projectId },
+        select: { id: true, name: true, ticketKey: true, githubRepos: true },
+      }),
+      this.tickets.find({
+        where: { parentId: t.id },
+        order: { numero: 'ASC' },
+        take: 100,
+      }),
+      this.ancestros(t),
+    ]);
+    const out: string[] = [];
+    const prioridad =
+      d.priority === 'media'
+        ? ''
+        : ` · Prioridad ${NOMBRE_PRIORIDAD[d.priority].toLowerCase()}`;
+    out.push(
+      `${d.codigo} · ${NOMBRE_CORTO[d.type]} · ${d.columnName ?? NOMBRE_ESTADO[d.status]}${prioridad}`,
+    );
+    out.push(d.title);
+    if (p) {
+      const repos = p.githubRepos?.length
+        ? ` · Repos: ${p.githubRepos.join(', ')}`
+        : '';
+      out.push(
+        `Proyecto: ${p.name}${p.ticketKey ? ` (${p.ticketKey})` : ''}${repos}`,
+      );
+    }
+    for (const x of cadena)
+      out.push(`${NOMBRE_CORTO[x.type]}: ${x.codigo} ${x.title}`);
+    const datos = [
+      `Responsable: ${d.assigneeName ?? 'sin asignar'}`,
+      `Creó: ${d.createdByName}`,
+      d.dueDate ? `Vence: ${d.dueDate}` : '',
+      d.estimatedHours != null ? `Estimadas: ${d.estimatedHours} h` : '',
+    ].filter(Boolean);
+    out.push(datos.join(' · '));
+    const descripcion = htmlATexto(d.descriptionHtml);
+    if (descripcion) out.push('', 'Descripción:', descripcion);
+    if (hijas.length) {
+      out.push('', `Hijas (${hijas.length}):`, ...(await this.lineas(hijas)));
+    }
+    if (d.github.length) {
+      out.push('', 'GitHub:');
+      for (const g of d.github.slice(0, 10)) {
+        out.push(
+          g.kind === 'pr'
+            ? `PR ${g.repo}#${g.ref}${g.state ? ` (${g.state})` : ''}${g.branch ? ` rama ${g.branch}` : ''}: ${g.title} ${g.url}`
+            : `commit ${g.repo}@${g.ref.slice(0, 7)}${g.branch ? ` (${g.branch})` : ''}: ${g.title}`,
+        );
+      }
+    }
+    if (d.adjuntosLista.length) {
+      out.push(
+        '',
+        `Adjuntos: ${d.adjuntosLista.map((x) => x.fileName).join(', ')}`,
+      );
+    }
+    const comentarios = d.comentariosLista;
+    if (comentarios.length) {
+      const ultimos = comentarios.slice(-10);
+      out.push(
+        '',
+        comentarios.length > ultimos.length
+          ? `Comentarios (últimos ${ultimos.length} de ${comentarios.length}):`
+          : 'Comentarios:',
+      );
+      for (const c of ultimos) {
+        out.push(
+          `[${dia(c.createdAt)} ${c.authorName}] ${htmlATexto(c.bodyHtml, 1500)}`,
+        );
+      }
+    }
+    return out.join('\n');
+  }
+
+  /** Épica e historia de arriba (de la más alta a la más baja). */
+  private async ancestros(
+    t: ProjectTicketEntity,
+  ): Promise<ProjectTicketEntity[]> {
+    const cadena: ProjectTicketEntity[] = [];
+    let actual = t;
+    for (let i = 0; i < 2 && actual.parentId; i++) {
+      const padre = await this.tickets.findOneBy({ id: actual.parentId });
+      if (!padre) break;
+      cadena.unshift(padre);
+      actual = padre;
+    }
+    return cadena;
+  }
+
+  // ---------- crear ----------
+
+  async crear(args: Args, autor: Autor): Promise<Resultado> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const items = Array.isArray(args.tareas) ? (args.tareas as Args[]) : [];
+    if (items.length === 0 || items.length > 50) {
+      throw new BadRequestException('Mandá entre 1 y 50 tareas.');
+    }
+    // Primero se valida todo, así no quedan lotes a medias por un error evitable.
+    const refs = new Map<string, number>();
+    items.forEach((it, i) => {
+      const ref = texto(it.ref);
+      if (!ref) return;
+      if (refs.has(ref)) throw new BadRequestException(`ref repetida: ${ref}`);
+      refs.set(ref, i);
+    });
+    const orden = this.ordenar(items, refs);
+    const columnas = items.some((it) => texto(it.estado))
+      ? await this.columnas(p.id, a)
+      : [];
+    const preparados: Array<{ datos: DatosTicket; padreRef: number | null }> =
+      [];
+    for (const [i, it] of items.entries()) {
+      const titulo = texto(it.titulo);
+      if (!titulo)
+        throw new BadRequestException(`Tarea ${i + 1}: falta el título.`);
+      const tipo = texto(it.tipo) ? this.tipo(it.tipo) : 'desarrollo';
+      if (
+        (tipo === 'epica' || tipo === 'historia') &&
+        !this.ticketera.puedeArmarHistorias(a, p.id)
+      ) {
+        throw new BadRequestException(
+          'Las épicas e historias de usuario las crean los líderes del proyecto.',
+        );
+      }
+      const datos: DatosTicket = {
+        projectId: p.id,
+        title: titulo,
+        type: tipo,
+        descriptionHtml: markdownAHtml(it.descripcion),
+        ...(await this.campos(it, a, columnas)),
+      };
+      const padreRef = texto(it.padreRef);
+      if (padreRef && !refs.has(padreRef)) {
+        throw new BadRequestException(
+          `Tarea ${i + 1}: padreRef "${padreRef}" no está en el lote.`,
+        );
+      }
+      if (texto(it.padre)) {
+        const padre = await this.tarea(it.padre, a);
+        if (padre.projectId !== p.id) {
+          throw new BadRequestException(
+            `Tarea ${i + 1}: ${padre.codigo} es de otro proyecto.`,
+          );
+        }
+        datos.parentId = padre.id;
+      }
+      preparados.push({
+        datos,
+        padreRef: padreRef ? refs.get(padreRef)! : null,
+      });
+    }
+
+    const creadas = new Map<number, { id: string; codigo: string }>();
+    const lineas: string[] = [];
+    for (const i of orden) {
+      const { datos, padreRef } = preparados[i];
+      if (padreRef !== null) datos.parentId = creadas.get(padreRef)!.id;
+      try {
+        const d = await this.ticketera.crear(datos, autor);
+        creadas.set(i, { id: d.id, codigo: d.codigo });
+        const en =
+          padreRef !== null ? ` (en ${creadas.get(padreRef)!.codigo})` : '';
+        lineas.push(`${d.codigo} · ${NOMBRE_CORTO[d.type]} · ${d.title}${en}`);
+      } catch (e) {
+        if (!(e instanceof HttpException)) throw e;
+        const hechas = lineas.length
+          ? `Creadas antes del error:\n${lineas.join('\n')}\n`
+          : '';
+        return {
+          texto: `${hechas}Error en "${datos.title as string}": ${e.message}`,
+          error: true,
+        };
+      }
+    }
+    return { texto: `Creadas (${lineas.length}):\n${lineas.join('\n')}` };
+  }
+
+  /** Orden de creación: cada tarea después de su padreRef. Error si hay un ciclo. */
+  private ordenar(items: Args[], refs: Map<string, number>): number[] {
+    const orden: number[] = [];
+    const estado = new Map<number, 'visitando' | 'listo'>();
+    const visitar = (i: number) => {
+      if (estado.get(i) === 'listo') return;
+      if (estado.get(i) === 'visitando')
+        throw new BadRequestException('padreRef forma un ciclo.');
+      estado.set(i, 'visitando');
+      const padre = refs.get(texto(items[i].padreRef));
+      if (padre !== undefined) visitar(padre);
+      estado.set(i, 'listo');
+      orden.push(i);
+    };
+    items.forEach((_x, i) => visitar(i));
+    return orden;
+  }
+
+  // ---------- actualizar ----------
+
+  async actualizar(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    const columnas = texto(args.estado)
+      ? await this.columnas(t.projectId, a)
+      : [];
+    const datos: DatosTicket = await this.campos(args, a, columnas);
+    if (args.titulo !== undefined) datos.title = texto(args.titulo);
+    if (args.descripcion !== undefined)
+      datos.descriptionHtml = markdownAHtml(args.descripcion);
+    if (texto(args.tipo)) datos.type = this.tipo(args.tipo);
+    if (args.padre !== undefined) {
+      datos.parentId = texto(args.padre)
+        ? (await this.tarea(args.padre, a)).id
+        : null;
+    }
+    const cambios = Object.keys(datos).length > 0;
+    const comentario = markdownAHtml(args.comentario);
+    if (!cambios && !comentario)
+      throw new BadRequestException('No mandaste nada para cambiar.');
+    let resumen = '';
+    if (cambios) {
+      const d = await this.ticketera.editar(t.id, datos, autor);
+      resumen = `${d.codigo} · ${d.columnName ?? NOMBRE_ESTADO[d.status]} · ${d.assigneeName ?? 'sin asignar'} · ${d.title}`;
+    }
+    if (comentario) {
+      await this.ticketera.comentar(t.id, { bodyHtml: comentario }, autor);
+      resumen = resumen
+        ? `${resumen}\nComentario agregado.`
+        : `${t.codigo}: comentario agregado.`;
+    }
+    return resumen;
+  }
+
+  // ---------- Ayudas ----------
+
+  /** Campos comunes a crear y actualizar (solo los que vinieron). */
+  private async campos(
+    it: Args,
+    a: Acceso,
+    columnas: Array<{ id: string; nombre: string }>,
+  ): Promise<DatosTicket> {
+    const d: DatosTicket = {};
+    if (it.responsable !== undefined)
+      d.assigneeId = await this.responsable(it.responsable, a);
+    if (texto(it.prioridad)) {
+      const p = normalizar(texto(it.prioridad));
+      if (!ENUM_PRIORIDAD.includes(p)) {
+        throw new BadRequestException(
+          `Prioridad: ${ENUM_PRIORIDAD.join(', ')}.`,
+        );
+      }
+      d.priority = p;
+    }
+    if (it.estimadas !== undefined) d.estimatedHours = it.estimadas;
+    if (it.vence !== undefined) d.dueDate = texto(it.vence) || null;
+    const estado = normalizar(texto(it.estado));
+    if (estado) {
+      const col = columnas.find((c) => normalizar(c.nombre) === estado);
+      const categoria = this.categoria(estado);
+      if (col) d.columnId = col.id;
+      else if (categoria) d.status = categoria;
+      else {
+        throw new BadRequestException(
+          `Estado no válido. Columnas: ${columnas.map((c) => c.nombre).join(', ')}.`,
+        );
+      }
+    }
+    return d;
+  }
+
+  private categoria(valor: string) {
+    const v = normalizar(valor).replace(/ /g, '_');
+    return (
+      ESTADOS.find((e) => e === v) ??
+      ESTADOS.find(
+        (e) => normalizar(NOMBRE_ESTADO[e]).replace(/ /g, '_') === v,
+      ) ??
+      null
+    );
+  }
+
+  private tipo(valor: unknown): TipoTicket {
+    const t = SINONIMOS_TIPO[normalizar(texto(valor))];
+    if (!t) throw new BadRequestException(`Tipo: ${ENUM_TIPO.join(', ')}.`);
+    return t;
+  }
+
+  private columnas(projectId: string, a: Acceso) {
+    return this.tablero.columnas(projectId, (id) =>
+      this.ticketera.puedeVer(a, id),
+    );
+  }
+
+  /** La tarea por código o link, si el usuario la puede ver. */
+  private async tarea(valor: unknown, a: Acceso): Promise<ProjectTicketEntity> {
+    const ref = referenciaDeTarea(valor);
+    if (!ref)
+      throw new BadRequestException(
+        'Pasá el código (GYM-12) o el link de la tarea.',
+      );
+    const t = await this.tickets.findOneBy(
+      'codigo' in ref ? { codigo: ref.codigo } : { id: ref.id },
+    );
+    if (!t || !this.ticketera.puedeVer(a, t.projectId)) {
+      throw new NotFoundException(
+        `Tarea no encontrada: ${'codigo' in ref ? ref.codigo : ref.id}`,
+      );
+    }
+    return t;
+  }
+
+  /** Responsable por nombre (sin acentos, completo o parte), "yo", o ""/null para nadie. */
+  private async responsable(valor: unknown, a: Acceso): Promise<string | null> {
+    const v = texto(valor);
+    if (!v) return null;
+    if (normalizar(v) === 'yo') {
+      if (!a.colaboradorId)
+        throw new BadRequestException('No tenés ficha de colaborador.');
+      return a.colaboradorId;
+    }
+    const activos = await this.colaboradores.find({
+      where: { active: true },
+      select: { id: true, name: true, workEmail: true, personalEmail: true },
+    });
+    const n = normalizar(v);
+    const exactos = activos.filter(
+      (c) =>
+        normalizar(c.name) === n ||
+        [c.workEmail, c.personalEmail].some((m) => m && m.toLowerCase() === n),
+    );
+    const lista = exactos.length
+      ? exactos
+      : activos.filter(
+          (c) =>
+            normalizar(c.name)
+              .split(' ')
+              .some((w) => w.startsWith(n)) || normalizar(c.name).includes(n),
+        );
+    if (lista.length === 1) return lista[0].id;
+    if (lista.length === 0)
+      throw new BadRequestException(`No hay nadie activo llamado "${v}".`);
+    throw new BadRequestException(
+      `Varias personas coinciden con "${v}": ${lista
+        .slice(0, 8)
+        .map((c) => c.name)
+        .join(', ')}.`,
+    );
+  }
+}
+
+export { ENUM_ESTADO };
