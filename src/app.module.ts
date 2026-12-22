@@ -18,6 +18,7 @@ import { IntegrationsModule } from './integrations/integrations.module';
 import { CuentaCorrienteModule } from './cuenta-corriente/cuenta-corriente.module';
 import { FacturacionModule } from './facturacion/facturacion.module';
 import { JiraModule } from './jira/jira.module';
+import { McpModule } from './mcp/mcp.module';
 import { TicketeraModule } from './ticketera/ticketera.module';
 import { GithubModule } from './github/github.module';
 import { TicketsModule } from './tickets/tickets.module';
@@ -49,6 +50,7 @@ import { VacacionesModule } from './vacaciones/vacaciones.module';
     TicketStatesModule,
     TicketsModule,
     TicketeraModule,
+    McpModule,
     GithubModule,
     UsersModule,
     ProjectsModule,

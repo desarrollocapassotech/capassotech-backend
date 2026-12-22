@@ -42,5 +42,7 @@ import { TicketeraService } from './ticketera.service';
     SprintAvisosService,
     ResendService,
   ],
+  // El MCP (src/mcp) usa las mismas reglas y permisos de Tareas.
+  exports: [TicketeraService, TableroService],
 })
 export class TicketeraModule {}
