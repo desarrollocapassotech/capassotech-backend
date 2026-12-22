@@ -79,7 +79,7 @@ export class CuentaCorrienteController {
   /** Para el Panel: cobros y pagos estimados de los meses que vienen, hasta `hasta` (yyyy-MM). */
   @Get('flujo-de-caja/proyeccion')
   proyeccionDeCaja(@Query('hasta') hasta?: string) {
-    return this.cc.proyeccionDeCaja(hasta);
+    return this.cc.proyeccionDeCaja(hasta, 'diario');
   }
 
   /** Para el Panel: lo que el dueño saca cada mes para su sueldo (ARS). */

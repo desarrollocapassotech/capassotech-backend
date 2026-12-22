@@ -52,6 +52,32 @@ export interface RequesterContext {
 // espera la hoja de cálculo.
 const ARGENTINA_UTC_OFFSET = '-03:00';
 
+/** Rango de fechas opcional (yyyy-MM-dd, inclusive) para leer solo parte de las horas. */
+export interface RangoDeFechas {
+  desde?: string;
+  hasta?: string;
+}
+
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Valida el rango: cada borde vacío se ignora; con formato inválido o invertido, 400. */
+export function validarRango(rango: RangoDeFechas): RangoDeFechas {
+  const desde = rango.desde?.trim() || undefined;
+  const hasta = rango.hasta?.trim() || undefined;
+  for (const [nombre, valor] of [
+    ['desde', desde],
+    ['hasta', hasta],
+  ] as const) {
+    if (valor && (!FECHA.test(valor) || Number.isNaN(Date.parse(valor)))) {
+      throw new BadRequestException(`${nombre} debe tener formato yyyy-MM-dd.`);
+    }
+  }
+  if (desde && hasta && desde > hasta) {
+    throw new BadRequestException('desde no puede ser posterior a hasta.');
+  }
+  return { desde, hasta };
+}
+
 @Injectable()
 export class TimeEntriesService {
   private readonly logger = new Logger(TimeEntriesService.name);
@@ -66,25 +92,36 @@ export class TimeEntriesService {
     private readonly configService: ConfigService,
   ) {}
 
-  findAll(): Promise<TimeEntryEntity[]> {
-    return this.timeEntryRepository.find({ order: { date: 'DESC' } });
+  findAll(rango: RangoDeFechas = {}): Promise<TimeEntryEntity[]> {
+    const { desde, hasta } = validarRango(rango);
+    const qb = this.timeEntryRepository
+      .createQueryBuilder('te')
+      .orderBy('te.date', 'DESC');
+    if (desde) qb.andWhere('te.date >= :desde', { desde });
+    if (hasta) qb.andWhere('te.date <= :hasta', { hasta });
+    return qb.getMany();
   }
 
-  async findAllFor(requester: RequesterContext): Promise<TimeEntryEntity[]> {
+  async findAllFor(
+    requester: RequesterContext,
+    rango: RangoDeFechas = {},
+  ): Promise<TimeEntryEntity[]> {
     const soloCliente =
       requester.roles.includes(UserRole.CLIENT) &&
       !requester.roles.some((r) => r !== UserRole.CLIENT);
-    if (!soloCliente) return this.findAll();
+    if (!soloCliente) return this.findAll(rango);
+    const { desde, hasta } = validarRango(rango);
     const client = await this.projectRepository.manager
       .getRepository(ClientEntity)
       .findOneBy({ userId: requester.uid });
     if (!client) return [];
-    return this.timeEntryRepository
+    const qb = this.timeEntryRepository
       .createQueryBuilder('te')
       .innerJoin(ProjectEntity, 'p', 'p.id = te.project_id')
-      .where('(p.client_id = :id OR te.client_id = :id)', { id: client.id })
-      .orderBy('te.date', 'DESC')
-      .getMany();
+      .where('(p.client_id = :id OR te.client_id = :id)', { id: client.id });
+    if (desde) qb.andWhere('te.date >= :desde', { desde });
+    if (hasta) qb.andWhere('te.date <= :hasta', { hasta });
+    return qb.orderBy('te.date', 'DESC').getMany();
   }
 
   async findOne(id: string): Promise<TimeEntryEntity> {

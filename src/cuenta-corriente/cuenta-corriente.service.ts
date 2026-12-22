@@ -8,6 +8,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import type { App } from 'firebase-admin/app';
@@ -284,6 +285,10 @@ export interface DatosImputacion {
 @Injectable()
 export class CuentaCorrienteService {
   private readonly logger = new Logger(CuentaCorrienteService.name);
+  /** Día (Argentina, yyyy-MM-dd) de la última generación de cargos y cuotas de los dos lados. */
+  private generadoEl: string | null = null;
+  /** La generación en curso: quien llega mientras corre espera esa misma, no arranca otra. */
+  private generando: Promise<void> | null = null;
 
   constructor(
     @InjectRepository(CcConfigEntity)
@@ -364,6 +369,8 @@ export class CuentaCorrienteService {
       startMonth: mesInicio,
       updatedBy: email ?? null,
     });
+    // Con otro mes de arranque, el Panel vuelve a generar en cuanto se abra.
+    this.generadoEl = null;
     return { mesInicio };
   }
 
@@ -1473,22 +1480,38 @@ export class CuentaCorrienteService {
   }
 
   /**
-   * Para el Flujo de caja del Panel: cobros y pagos estimados de los meses después del actual hasta
-   * `hasta` (yyyy-MM). Antes genera los cargos del mes y las cuotas, así lo pendiente está completo.
-   * Ver `proyeccionDeCaja`.
+   * Para el Flujo de caja: cobros y pagos estimados de los meses después del actual hasta `hasta`
+   * (yyyy-MM), con los cargos del mes y las cuotas ya generados.
+   *
+   * `generar`: 'esperar' (avisos y cálculos internos) genera antes de leer, como siempre. 'diario'
+   * (el Panel) no espera: lee lo que hay, y si hoy todavía no se generó, lo genera en segundo plano.
+   * Generar recorre todos los meses cerrados de todas las cuentas y tarda cada vez más; además de
+   * esto, se genera todos los días a las 6 (`generarCargosDelDia`) y al abrir la Cuenta corriente.
    */
-  async proyeccionDeCaja(hasta: unknown) {
+  async proyeccionDeCaja(hasta: unknown, generar: 'esperar' | 'diario' = 'esperar') {
     if (typeof hasta !== 'string' || !MES.test(hasta)) {
       throw new BadRequestException('El mes debe tener formato yyyy-MM.');
     }
-    const { mesInicio } = await this.obtenerConfig();
-    for (const side of ['cliente', 'colaborador'] as const) {
-      if (mesInicio) await this.generarCargosDelLado(side, mesInicio);
-      await this.generarCuotas({ side });
+    if (generar === 'esperar') {
+      await this.generarTodo();
+    } else if (this.generadoEl !== hoyArgentina()) {
+      void this.generarTodo().catch((err: Error) =>
+        this.logger.warn(`No se pudieron generar los cargos para el Flujo de caja: ${err.message}`),
+      );
     }
     const movimientos = await this.movimientos.findBy({ tipo: In(['cargo', 'credito']) });
     const imputaciones = await this.imputaciones.findBy({ reversedAt: IsNull() });
     return proyeccionDeCaja({ mesActual: hoyArgentina().slice(0, 7), hasta }, movimientos, imputaciones);
+  }
+
+  /** Todos los días a las 6: cargos del mes y cuotas al día, así el Panel no los genera al abrirse. */
+  @Cron('0 6 * * *', { name: 'cc-generar-cargos', timeZone: 'America/Argentina/Buenos_Aires' })
+  async generarCargosDelDia() {
+    try {
+      await this.generarTodo();
+    } catch (err) {
+      this.logger.warn(`No se pudieron generar los cargos del día: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -1547,11 +1570,27 @@ export class CuentaCorrienteService {
 
   /** Los cargos del mes y las cuotas solo aparecen al abrir las cuentas: los avisos los generan antes. */
   private async generarParaVencimientos() {
-    const { mesInicio } = await this.obtenerConfig();
-    for (const side of ['cliente', 'colaborador'] as const) {
-      if (mesInicio) await this.generarCargosDelLado(side, mesInicio);
-      await this.generarCuotas({ side });
+    await this.generarTodo();
+  }
+
+  /**
+   * Cargos del mes y cuotas de los dos lados. Si ya hay una generación en curso, espera esa en vez
+   * de arrancar otra igual (el Panel, la de las 6 y los avisos pueden coincidir).
+   */
+  private generarTodo(): Promise<void> {
+    if (!this.generando) {
+      this.generando = (async () => {
+        const { mesInicio } = await this.obtenerConfig();
+        for (const side of ['cliente', 'colaborador'] as const) {
+          if (mesInicio) await this.generarCargosDelLado(side, mesInicio);
+          await this.generarCuotas({ side });
+        }
+        this.generadoEl = hoyArgentina();
+      })().finally(() => {
+        this.generando = null;
+      });
     }
+    return this.generando;
   }
 
   /** Cargos con lo que les falta cobrar o pagar (descontados créditos e imputaciones vigentes). */
