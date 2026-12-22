@@ -184,9 +184,10 @@ export class OAuthController {
 export class ConexionesController {
   constructor(private readonly oauth: OAuthService) {}
 
+  /** Solo admin: todas las conexiones activas. */
   @Get()
-  listar(@CurrentUser() u: Usuario, @Query('todas') todas?: string) {
-    return this.oauth.listar(u, todas === 'true' || todas === '1');
+  listar(@CurrentUser() u: Usuario) {
+    return this.oauth.listar(u);
   }
 
   @Get('solicitud/:id')
