@@ -89,12 +89,14 @@ export const ROLES_INTERNOS = Object.values(UserRole).filter(
 export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
 /**
  * Líderes: arman épicas e historias de usuario (el resto crea las subtareas). También el PM de
- * cada proyecto, en el suyo. Igual que ROLES_LIDERES en el front.
+ * cada proyecto, en el suyo. QA también (pedido de Elías, 12-2026). Igual que ROLES_LIDERES en
+ * el front.
  */
 export const ROLES_LIDERES: UserRole[] = [
   UserRole.ADMIN,
   UserRole.PROJECT_MANAGER,
   UserRole.ANALISTA_FUNCIONAL,
+  UserRole.QA_TESTER,
 ];
 
 /**
