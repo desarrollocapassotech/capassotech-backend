@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
@@ -36,16 +37,25 @@ export class TimeEntriesController {
 
   // Un cliente solo recibe las horas de sus proyectos y las de productos marcadas para él: las
   // de otros clientes y las internas no le llegan nunca.
+  // `desde` y `hasta` (yyyy-MM-dd, opcionales, inclusive): solo las horas de ese rango, para las
+  // pantallas que muestran un período (el Panel, el mes en curso) y no necesitan toda la historia.
   @Get()
-  async findAll(@CurrentUser() user: AuthenticatedRequest['user']) {
+  async findAll(
+    @CurrentUser() user: AuthenticatedRequest['user'],
+    @Query('desde') desde?: string,
+    @Query('hasta') hasta?: string,
+  ) {
     const requesterProfile = await this.authService.getProfile(
       user.uid,
       user.email,
     );
-    return this.timeEntriesService.findAllFor({
-      uid: user.uid,
-      roles: requesterProfile.roles,
-    });
+    return this.timeEntriesService.findAllFor(
+      {
+        uid: user.uid,
+        roles: requesterProfile.roles,
+      },
+      { desde, hasta },
+    );
   }
 
   // Estado de la sincronización con el Google Sheet de reporting: cuántas horas
