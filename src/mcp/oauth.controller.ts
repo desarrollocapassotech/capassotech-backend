@@ -17,6 +17,7 @@ import {
   AuthenticatedRequest,
   FirebaseAuthGuard,
 } from '../auth/guards/firebase-auth.guard';
+import { Limitador } from './mcp';
 import { ALCANCE, ErrorOAuth, OAuthService } from './oauth.service';
 
 type Usuario = AuthenticatedRequest['user'];
@@ -34,6 +35,34 @@ export function urlBase(req: Request): string {
       .split(',')[0]
       .trim() || req.headers.host;
   return `${proto}://${host}`;
+}
+
+/** Pedidos públicos del OAuth por IP: registro de apps, permiso y tokens. */
+const limites = {
+  registro: new Limitador(10, 60 * 60 * 1000),
+  permiso: new Limitador(30, 60 * 1000),
+  token: new Limitador(60, 60 * 1000),
+};
+
+function ipDe(req: Request): string {
+  return (
+    String(req.headers['x-forwarded-for'] ?? '')
+      .split(',')[0]
+      .trim() ||
+    req.ip ||
+    'sin-ip'
+  );
+}
+
+/** Corta con 429 si la IP pasó el límite; devuelve true si cortó. */
+function frenar(limite: Limitador, req: Request, res: Response): boolean {
+  const espera = limite.permitir(ipDe(req));
+  if (espera === true) return false;
+  res
+    .status(429)
+    .setHeader('Retry-After', String(espera))
+    .json({ error: 'slow_down', error_description: 'Demasiados pedidos.' });
+  return true;
 }
 
 function responderError(res: Response, e: unknown) {
@@ -95,7 +124,12 @@ export class OAuthController {
   }
 
   @Post('oauth/register')
-  async registrar(@Body() body: Record<string, unknown>, @Res() res: Response) {
+  async registrar(
+    @Body() body: Record<string, unknown>,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (frenar(limites.registro, req, res)) return;
     try {
       res.status(201).json(await this.oauth.registrar(body ?? {}));
     } catch (e) {
@@ -104,7 +138,12 @@ export class OAuthController {
   }
 
   @Get('oauth/authorize')
-  async autorizar(@Query() q: Record<string, unknown>, @Res() res: Response) {
+  async autorizar(
+    @Query() q: Record<string, unknown>,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (frenar(limites.permiso, req, res)) return;
     try {
       res.redirect(302, await this.oauth.pedirPermiso(q));
     } catch (e) {
@@ -122,8 +161,10 @@ export class OAuthController {
   async token(
     @Body() body: Record<string, unknown>,
     @Headers('authorization') basic: string | undefined,
+    @Req() req: Request,
     @Res() res: Response,
   ) {
+    if (frenar(limites.token, req, res)) return;
     try {
       const tokens = await this.oauth.token(body ?? {}, basic);
       res.setHeader('Cache-Control', 'no-store');

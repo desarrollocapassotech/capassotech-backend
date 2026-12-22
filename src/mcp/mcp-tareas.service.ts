@@ -2,6 +2,7 @@ import {
   BadRequestException,
   HttpException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -180,6 +181,8 @@ const texto = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
 @Injectable()
 export class McpTareasService {
+  private readonly logger = new Logger('MCP');
+
   constructor(
     private readonly ticketera: TicketeraService,
     private readonly tablero: TableroService,
@@ -193,6 +196,31 @@ export class McpTareasService {
 
   /** Corre una herramienta. Los errores de permisos o validación vuelven como texto para Claude. */
   async ejecutar(nombre: string, args: Args, autor: Autor): Promise<Resultado> {
+    const r = await this.correr(nombre, args, autor);
+    // Registro de uso (sin contenido): quién, qué herramienta, sobre qué tarea o proyecto.
+    const sobre = [args.tarea, args.proyecto]
+      .map((v) => {
+        const ref = referenciaDeTarea(v);
+        return ref && 'codigo' in ref
+          ? ref.codigo
+          : typeof v === 'string'
+            ? v.slice(0, 40)
+            : '';
+      })
+      .filter(Boolean)
+      .join(' ');
+    const lote = Array.isArray(args.tareas) ? ` x${args.tareas.length}` : '';
+    this.logger.log(
+      `${autor.uid} ${nombre}${lote}${sobre ? ` ${sobre}` : ''}${r.error ? ' ERROR' : ''}`,
+    );
+    return r;
+  }
+
+  private async correr(
+    nombre: string,
+    args: Args,
+    autor: Autor,
+  ): Promise<Resultado> {
     try {
       switch (nombre) {
         case 'proyectos':
@@ -690,14 +718,10 @@ export class McpTareasService {
     }
     const activos = await this.colaboradores.find({
       where: { active: true },
-      select: { id: true, name: true, workEmail: true, personalEmail: true },
+      select: { id: true, name: true },
     });
     const n = normalizar(v);
-    const exactos = activos.filter(
-      (c) =>
-        normalizar(c.name) === n ||
-        [c.workEmail, c.personalEmail].some((m) => m && m.toLowerCase() === n),
-    );
+    const exactos = activos.filter((c) => normalizar(c.name) === n);
     const lista = exactos.length
       ? exactos
       : activos.filter(
