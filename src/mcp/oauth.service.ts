@@ -15,6 +15,7 @@ import {
 import { TicketeraService, type Autor } from '../ticketera/ticketera.service';
 import {
   DURACION,
+  destinoDe,
   hashDe,
   nombreDeApp,
   nuevoId,
@@ -90,7 +91,7 @@ export class OAuthService {
     if (uris.length === 0 || uris.length > 10 || validas.some((u) => !u)) {
       throw new ErrorOAuth(
         'invalid_redirect_uri',
-        'redirect_uris: https, o http en localhost.',
+        'redirect_uris: solo claude.ai o http en localhost.',
       );
     }
     const metodo =
@@ -105,6 +106,13 @@ export class OAuthService {
         'token_endpoint_auth_method no soportado.',
       );
     }
+    // Limpieza: apps registradas hace más de una semana que no tienen ninguna conexión activa.
+    await this.apps.query(
+      `DELETE FROM tracker.mcp_clients c
+        WHERE c.created_at < now() - interval '7 days'
+          AND NOT EXISTS (SELECT 1 FROM tracker.mcp_connections x
+                           WHERE x.client_id = c.id AND x.status = 'activa')`,
+    );
     const app = new McpClientEntity();
     app.id = nuevoId();
     app.name = nombreDeApp(body.client_name);
@@ -148,7 +156,8 @@ export class OAuthService {
         : app.redirectUris.length === 1
           ? app.redirectUris[0]
           : '';
-    if (!app.redirectUris.includes(redirect)) {
+    // Doble chequeo: la registrada y que siga siendo un destino permitido (Claude o localhost).
+    if (!app.redirectUris.includes(redirect) || !redireccionValida(redirect)) {
       throw new ErrorOAuth(
         'invalid_request',
         'La dirección de vuelta no es la registrada.',
@@ -187,7 +196,11 @@ export class OAuthService {
   async solicitud(id: string, autor: Autor) {
     const c = await this.pendiente(id);
     const a = await this.ticketera.acceso(autor);
-    return { app: c.clientName, usuario: a.nombre };
+    return {
+      app: c.clientName,
+      usuario: a.nombre,
+      destino: destinoDe(c.redirectUri),
+    };
   }
 
   /** La persona aprobó: la conexión queda a su nombre y la app recibe un código de un solo uso. */

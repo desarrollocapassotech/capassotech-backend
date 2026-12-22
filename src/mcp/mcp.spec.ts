@@ -6,6 +6,8 @@ import {
   normalizar,
   pkceValido,
   redireccionValida,
+  destinoDe,
+  Limitador,
   referenciaDeTarea,
   urlDeVuelta,
 } from './mcp';
@@ -30,6 +32,11 @@ describe('MCP: OAuth', () => {
     expect(redireccionValida('http://localhost:54321/callback')).toBeTruthy();
     expect(redireccionValida('http://127.0.0.1:8080/cb')).toBeTruthy();
     expect(redireccionValida('http://evil.com/cb')).toBeNull();
+    expect(redireccionValida('https://evil.com/cb')).toBeNull();
+    expect(redireccionValida('https://claude.ai.evil.com/cb')).toBeNull();
+    expect(
+      redireccionValida('https://claude.com/api/mcp/auth_callback'),
+    ).toBeTruthy();
     expect(redireccionValida('https://x.com/cb#frag')).toBeNull();
     expect(redireccionValida('javascript:alert(1)')).toBeNull();
     expect(redireccionValida(42)).toBeNull();
@@ -39,6 +46,24 @@ describe('MCP: OAuth', () => {
     expect(
       urlDeVuelta('https://a.com/cb?x=1', { code: 'c', state: 's', no: null }),
     ).toBe('https://a.com/cb?x=1&code=c&state=s');
+  });
+
+  it('dice a quién vuelve el permiso', () => {
+    expect(destinoDe('http://localhost:1/cb')).toBe(
+      'Claude Code en tu computadora',
+    );
+    expect(destinoDe('https://claude.ai/api/mcp/auth_callback')).toBe(
+      'claude.ai',
+    );
+  });
+
+  it('limita pedidos por ventana', () => {
+    const l = new Limitador(2, 1000);
+    expect(l.permitir('a', 0)).toBe(true);
+    expect(l.permitir('a', 10)).toBe(true);
+    expect(l.permitir('a', 500)).toBe(1);
+    expect(l.permitir('b', 500)).toBe(true);
+    expect(l.permitir('a', 1000)).toBe(true);
   });
 
   it('nombre de la app', () => {
@@ -105,7 +130,9 @@ describe('MCP: tareas', () => {
     expect(texto).toContain('- uno\n- dos');
     expect(texto).toContain('[imagen]');
     expect(texto).toContain('x < y');
-    expect(htmlATexto('<p>rama <code>feat/A-1</code></p>')).toBe('rama `feat/A-1`');
+    expect(htmlATexto('<p>rama <code>feat/A-1</code></p>')).toBe(
+      'rama `feat/A-1`',
+    );
     expect(htmlATexto('<p>' + 'a'.repeat(50) + '</p>', 10)).toHaveLength(10);
     expect(htmlATexto(null)).toBe('');
   });

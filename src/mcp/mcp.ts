@@ -8,9 +8,9 @@ export const DURACION = {
   /** Desde que la app pide permiso hasta que la persona lo aprueba en el tracker. */
   solicitudMs: 15 * 60 * 1000,
   codigoMs: 5 * 60 * 1000,
-  accesoSeg: 8 * 60 * 60,
+  accesoSeg: 60 * 60,
   /** Una conexión que no se usa en este tiempo deja de poder renovarse. */
-  sinUsoMs: 90 * 24 * 60 * 60 * 1000,
+  sinUsoMs: 30 * 24 * 60 * 60 * 1000,
 };
 
 /** Versiones del protocolo MCP que entiende el servidor; la primera es la que usa por defecto. */
@@ -36,8 +36,24 @@ export function pkceValido(verificador: unknown, desafio: string): boolean {
 }
 
 /**
- * Adónde puede volver una app después del permiso: https, o http solo en la propia máquina
- * (Claude Code abre un puerto local). Sin fragmento ni usuario.
+ * Sitios de Claude a los que puede volver el permiso (claude.ai). Se pueden sumar otros con
+ * MCP_REDIRECT_HOSTS (separados por coma).
+ */
+export const HOSTS_CLAUDE = ['claude.ai', 'claude.com'];
+const LOCALES = ['localhost', '127.0.0.1', '[::1]'];
+
+function hostsPermitidos(): string[] {
+  const extra = (process.env.MCP_REDIRECT_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return [...HOSTS_CLAUDE, ...extra];
+}
+
+/**
+ * Adónde puede volver una app después del permiso: solo Claude (https en claude.ai) o la propia
+ * máquina (Claude Code abre un puerto local). Así nadie puede registrar una app que mande el
+ * código a otro sitio. Sin fragmento ni usuario.
  */
 export function redireccionValida(valor: unknown): string | null {
   if (typeof valor !== 'string' || valor.length > 500) return null;
@@ -48,10 +64,59 @@ export function redireccionValida(valor: unknown): string | null {
     return null;
   }
   if (u.hash || u.username || u.password) return null;
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
-  if (u.protocol === 'https:') return valor;
-  if (u.protocol === 'http:' && local) return valor;
+  if (u.protocol === 'http:' && LOCALES.includes(u.hostname)) return valor;
+  if (
+    u.protocol === 'https:' &&
+    hostsPermitidos().includes(u.hostname.toLowerCase())
+  ) {
+    return valor;
+  }
   return null;
+}
+
+/** A quién vuelve el permiso, en palabras, para la pantalla de permiso. */
+export function destinoDe(redirect: string): string {
+  try {
+    const u = new URL(redirect);
+    return LOCALES.includes(u.hostname)
+      ? 'Claude Code en tu computadora'
+      : u.hostname;
+  } catch {
+    return 'desconocido';
+  }
+}
+
+/**
+ * Límite de pedidos por clave (usuario o IP) en una ventana de tiempo. En memoria: alcanza para
+ * frenar abusos en una sola instancia del backend.
+ */
+export class Limitador {
+  private readonly cuentas = new Map<string, { desde: number; n: number }>();
+
+  constructor(
+    private readonly maximo: number,
+    private readonly ventanaMs: number,
+  ) {}
+
+  /** true si todavía puede; si no, cuántos segundos faltan. */
+  permitir(clave: string, ahora = Date.now()): true | number {
+    const c = this.cuentas.get(clave);
+    if (!c || ahora - c.desde >= this.ventanaMs) {
+      if (this.cuentas.size > 10000) this.limpiar(ahora);
+      this.cuentas.set(clave, { desde: ahora, n: 1 });
+      return true;
+    }
+    if (c.n >= this.maximo)
+      return Math.ceil((c.desde + this.ventanaMs - ahora) / 1000);
+    c.n++;
+    return true;
+  }
+
+  private limpiar(ahora: number) {
+    for (const [k, c] of this.cuentas) {
+      if (ahora - c.desde >= this.ventanaMs) this.cuentas.delete(k);
+    }
+  }
 }
 
 /** La URL a la que vuelve la app con el código (o el error), conservando su query. */
