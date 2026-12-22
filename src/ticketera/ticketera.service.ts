@@ -52,6 +52,9 @@ import {
   esEstado,
   esPrioridad,
   esTipo,
+  nivelDe,
+  NOMBRE_TIPO,
+  tipoDelPadre,
   extensionDe,
   fechaValida,
   interesados,
@@ -84,12 +87,24 @@ export const ROLES_INTERNOS = Object.values(UserRole).filter(
 );
 /** Ven y trabajan los tickets de los proyectos donde están asignados. */
 export const ROLES_MIEMBROS = [UserRole.COLABORADOR, UserRole.PROJECT_MANAGER];
+/**
+ * Líderes: arman épicas e historias de usuario (el resto crea las subtareas). También el PM de
+ * cada proyecto, en el suyo. Igual que ROLES_LIDERES en el front.
+ */
+export const ROLES_LIDERES: UserRole[] = [
+  UserRole.ADMIN,
+  UserRole.PROJECT_MANAGER,
+  UserRole.ANALISTA_FUNCIONAL,
+];
 
 /**
  * Roles que pueden entrar a Tareas: todos los internos que trabajan en proyectos (abierta a todos
  * en 12-2026). Igual que ROLES_TICKETS en el front.
  */
-export const ROLES_HABILITADOS: UserRole[] = [...ROLES_TODOS, ...ROLES_MIEMBROS];
+export const ROLES_HABILITADOS: UserRole[] = [
+  ...ROLES_TODOS,
+  ...ROLES_MIEMBROS,
+];
 
 /**
  * Avisos por mail (asignación, comentario y cambio de estado). Apagados por ahora (pedido de
@@ -120,6 +135,8 @@ export interface DatosTicket {
   sprintId?: unknown;
   /** Orden en el backlog o el sprint. */
   rank?: unknown;
+  /** Épica de una historia, o historia de una subtarea; null para sacarla. */
+  parentId?: unknown;
 }
 
 export interface ResumenTicket {
@@ -129,6 +146,8 @@ export interface ResumenTicket {
   projectId: string;
   title: string;
   type: TipoTicket;
+  /** Épica (de una historia) o historia (de una subtarea). */
+  parentId: string | null;
   status: EstadoTicket;
   priority: PrioridadTicket;
   assigneeId: string | null;
@@ -203,6 +222,8 @@ export interface Acceso {
   esQa: boolean;
   /** Proyectos de los que es PM. */
   pmDe: Set<string>;
+  /** Rol de líder (ROLES_LIDERES): arma épicas e historias en todos sus proyectos. */
+  esLider: boolean;
 }
 
 @Injectable()
@@ -331,7 +352,9 @@ export class TicketeraService {
     t.projectId = projectId;
     t.title = title;
     t.descriptionHtml = this.descripcion(datos.descriptionHtml);
-    t.type = datos.type === undefined ? 'tarea' : this.tipo(datos.type);
+    t.type = datos.type === undefined ? 'desarrollo' : this.tipo(datos.type);
+    t.parentId = this.idDePadre(datos.parentId) ?? null;
+    await this.validarJerarquia(t, a, { type: null, projectId });
     const col = await this.tablero.columnaPara(projectId, {
       columnId: datos.columnId,
       status:
@@ -405,6 +428,9 @@ export class TicketeraService {
       assigneeId: t.assigneeId,
       columnId: t.columnId,
       sprintId: t.sprintId,
+      type: t.type,
+      projectId: t.projectId,
+      parentId: t.parentId,
     };
     let cambio = false;
 
@@ -426,6 +452,18 @@ export class TicketeraService {
     if (datos.type !== undefined) {
       t.type = this.tipo(datos.type);
       cambio = true;
+    }
+    const padre = this.idDePadre(datos.parentId);
+    if (padre !== undefined) {
+      t.parentId = padre;
+      cambio = true;
+    }
+    if (
+      t.type !== antes.type ||
+      t.projectId !== antes.projectId ||
+      t.parentId !== antes.parentId
+    ) {
+      await this.validarJerarquia(t, a, antes);
     }
     if (datos.priority !== undefined) {
       t.priority = this.prioridad(datos.priority);
@@ -469,7 +507,7 @@ export class TicketeraService {
       t.position = posicion;
     } else if (t.columnId !== antes.columnId) {
       // Pasó a otra columna sin decir dónde: va al final.
-      t.position = await this.tablero.finDeColumna(t.columnId as string);
+      t.position = await this.tablero.finDeColumna(t.columnId);
     }
     if (datos.sprintId !== undefined) {
       t.sprintId = await this.tablero.sprintPara(t.projectId, datos.sprintId);
@@ -692,6 +730,7 @@ export class TicketeraService {
       nombre,
       esAdmin: roles.includes(UserRole.ADMIN),
       esQa: roles.includes(UserRole.QA_TESTER),
+      esLider: roles.some((r) => ROLES_LIDERES.includes(r)),
       pmDe: new Set(
         asignaciones
           .filter((x) => x.role === ProjectCollaboratorRole.MANAGER)
@@ -714,6 +753,76 @@ export class TicketeraService {
   /** Completar un sprint: solo el admin, QA o el PM del proyecto. */
   puedeCompletarSprint(a: Acceso, projectId: string) {
     return a.esAdmin || a.esQa || a.pmDe.has(projectId);
+  }
+
+  /** Épicas e historias: los líderes y el PM del proyecto. */
+  puedeArmarHistorias(a: Acceso, projectId: string) {
+    return a.esLider || a.pmDe.has(projectId);
+  }
+
+  /** El id de la épica o historia que vino; null para sacarla, undefined si no vino. */
+  private idDePadre(valor: unknown): string | null | undefined {
+    if (valor === undefined) return undefined;
+    if (valor === null || valor === '') return null;
+    if (typeof valor !== 'string')
+      throw new BadRequestException('La tarea de arriba no es válida.');
+    return valor;
+  }
+
+  /**
+   * Épica > historia > subtarea. Las épicas e historias las arman los líderes; la historia va en
+   * una épica y la subtarea en una historia (o sueltas), del mismo proyecto. Una con hijas no
+   * cambia de nivel ni de proyecto (quedarían mal colgadas).
+   */
+  private async validarJerarquia(
+    t: ProjectTicketEntity,
+    a: Acceso,
+    antes: { type: TipoTicket | null; projectId: string },
+  ) {
+    const nombre = NOMBRE_TIPO[t.type].toLowerCase();
+    if (
+      nivelDe(t.type) < 2 &&
+      t.type !== antes.type &&
+      !this.puedeArmarHistorias(a, t.projectId)
+    ) {
+      throw new ForbiddenException(
+        'Las épicas e historias de usuario las crean los líderes del proyecto.',
+      );
+    }
+    if (antes.type !== null) {
+      const hijas = await this.tickets.countBy({ parentId: t.id });
+      if (hijas > 0 && nivelDe(t.type) !== nivelDe(antes.type)) {
+        throw new BadRequestException(
+          `Tiene ${antes.type === 'epica' ? 'historias' : 'subtareas'} adentro: no puede pasar a ${nombre}.`,
+        );
+      }
+      if (hijas > 0 && t.projectId !== antes.projectId) {
+        throw new BadRequestException(
+          'Tiene tareas adentro: no se puede pasar a otro proyecto.',
+        );
+      }
+    }
+    if (!t.parentId) return;
+    const esperado = tipoDelPadre(t.type);
+    if (!esperado) {
+      throw new BadRequestException('Una épica no va dentro de otra tarea.');
+    }
+    const padre = await this.tickets.findOneBy({ id: t.parentId });
+    if (!padre || padre.id === t.id || !this.puedeVer(a, padre.projectId)) {
+      throw new BadRequestException('No se encontró la tarea de arriba.');
+    }
+    if (padre.projectId !== t.projectId) {
+      throw new BadRequestException(
+        `La ${esperado === 'epica' ? 'épica' : 'historia'} es de otro proyecto.`,
+      );
+    }
+    if (padre.type !== esperado) {
+      throw new BadRequestException(
+        esperado === 'epica'
+          ? 'Una historia de usuario va dentro de una épica.'
+          : `Una tarea de ${nombre} va dentro de una historia de usuario.`,
+      );
+    }
   }
 
   puedeVer(a: Acceso, projectId: string) {
@@ -805,7 +914,9 @@ export class TicketeraService {
 
   private tipo(valor: unknown): TipoTicket {
     if (!esTipo(valor))
-      throw new BadRequestException('El tipo tiene que ser tarea o bug.');
+      throw new BadRequestException(
+        'El tipo no es válido (épica, historia, desarrollo, bug, testing, reunión o análisis).',
+      );
     return valor;
   }
 
@@ -883,6 +994,7 @@ export class TicketeraService {
         projectId: t.projectId,
         title: t.title,
         type: t.type,
+        parentId: t.parentId,
         status: t.status,
         priority: t.priority,
         assigneeId: t.assigneeId,
