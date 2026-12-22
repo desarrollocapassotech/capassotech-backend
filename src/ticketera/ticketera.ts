@@ -35,11 +35,32 @@ export const NOMBRE_PRIORIDAD: Record<PrioridadTicket, string> = {
   urgente: 'Urgente',
 };
 
-export const TIPOS: TipoTicket[] = ['tarea', 'bug'];
+/** Las que hace el equipo; van sueltas o dentro de una historia. */
+export const TIPOS_SUBTAREA: TipoTicket[] = [
+  'desarrollo',
+  'bug',
+  'testing',
+  'reunion',
+  'analisis',
+];
+export const TIPOS: TipoTicket[] = ['epica', 'historia', ...TIPOS_SUBTAREA];
 export const NOMBRE_TIPO: Record<TipoTicket, string> = {
-  tarea: 'Tarea',
+  epica: 'Épica',
+  historia: 'Historia de usuario',
+  desarrollo: 'Desarrollo',
   bug: 'Bug',
+  testing: 'Testing',
+  reunion: 'Reunión',
+  analisis: 'Análisis',
 };
+
+/** De qué tipo tiene que ser la tarea de arriba: la historia va en una épica; la subtarea, en una historia. */
+export const tipoDelPadre = (tipo: TipoTicket): TipoTicket | null =>
+  tipo === 'epica' ? null : tipo === 'historia' ? 'epica' : 'historia';
+
+/** 0: épica, 1: historia, 2: subtarea. Cambiar de nivel una tarea con hijas las dejaría mal colgadas. */
+export const nivelDe = (tipo: TipoTicket) =>
+  tipo === 'epica' ? 0 : tipo === 'historia' ? 1 : 2;
 
 export const esEstado = (v: unknown): v is EstadoTicket =>
   typeof v === 'string' && (ESTADOS as string[]).includes(v);

@@ -1,4 +1,5 @@
 import type { TipoTicket } from '../database/entities/project-ticket.entity';
+import { NOMBRE_TIPO } from './ticketera';
 import {
   buildEmailRowsTable,
   buildEmailShell,
@@ -41,7 +42,7 @@ export function correoDeAsignacion(
 ): string {
   const filas: [string, string][] = [
     ['Proyecto', d.proyecto],
-    ['Tipo', d.tipo === 'bug' ? 'Bug' : 'Tarea'],
+    ['Tipo', NOMBRE_TIPO[d.tipo] ?? 'Tarea'],
     ['Estado', d.estado],
     ['Prioridad', d.prioridad],
   ];

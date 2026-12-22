@@ -11,6 +11,8 @@ import {
   esEstado,
   esPrioridad,
   esTipo,
+  nivelDe,
+  tipoDelPadre,
   extensionDe,
   fechaValida,
   interesados,
@@ -92,11 +94,30 @@ describe('ticketera: reglas', () => {
 });
 
 describe('ticketera: tipo', () => {
-  it('acepta tarea y bug', () => {
-    expect(esTipo('tarea')).toBe(true);
-    expect(esTipo('bug')).toBe(true);
-    expect(esTipo('epica')).toBe(false);
+  it('acepta épica, historia y los cinco tipos de subtarea', () => {
+    for (const t of [
+      'epica',
+      'historia',
+      'desarrollo',
+      'bug',
+      'testing',
+      'reunion',
+      'analisis',
+    ]) {
+      expect(esTipo(t)).toBe(true);
+    }
+    expect(esTipo('tarea')).toBe(false);
     expect(esTipo(undefined)).toBe(false);
+  });
+
+  it('épica > historia > subtarea', () => {
+    expect(tipoDelPadre('epica')).toBeNull();
+    expect(tipoDelPadre('historia')).toBe('epica');
+    expect(tipoDelPadre('bug')).toBe('historia');
+    expect(tipoDelPadre('reunion')).toBe('historia');
+    expect(nivelDe('epica')).toBe(0);
+    expect(nivelDe('historia')).toBe(1);
+    expect(nivelDe('testing')).toBe(2);
   });
 
   it('nombra el bug en el mail', () => {
@@ -123,7 +144,7 @@ describe('ticketera: mails', () => {
     titulo: 'Arreglar <login>',
     proyecto: 'Vialto',
     enlace: 'https://tracker.capasso.tech/tareas/x',
-    tipo: 'tarea' as const,
+    tipo: 'desarrollo' as const,
   };
 
   it('escapa el título y lleva el enlace', () => {

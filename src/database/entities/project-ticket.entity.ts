@@ -13,7 +13,18 @@ import {
 
 export type EstadoTicket = 'por_hacer' | 'en_curso' | 'en_revision' | 'hecho';
 export type PrioridadTicket = 'baja' | 'media' | 'alta' | 'urgente';
-export type TipoTicket = 'tarea' | 'bug';
+/**
+ * Épica (objetivo grande) > historia de usuario (de una épica) > subtareas (desarrollo, bug,
+ * testing, reunión, análisis). Las subtareas también pueden ir sueltas, sin historia.
+ */
+export type TipoTicket =
+  | 'epica'
+  | 'historia'
+  | 'desarrollo'
+  | 'bug'
+  | 'testing'
+  | 'reunion'
+  | 'analisis';
 
 // tracker.project_tickets
 @Entity({ name: 'project_tickets', schema: 'tracker' })
@@ -46,7 +57,7 @@ export class ProjectTicketEntity {
   descriptionHtml: string;
 
   /** Tarea o bug. */
-  @Column({ type: 'text', default: 'tarea' })
+  @Column({ type: 'text', default: 'desarrollo' })
   type: TipoTicket;
 
   @Column({ type: 'text', default: 'por_hacer' })
@@ -84,6 +95,10 @@ export class ProjectTicketEntity {
    */
   @Column({ name: 'column_id', type: 'text', nullable: true })
   columnId: string | null;
+
+  /** Épica de una historia, o historia de una subtarea. Null: suelta. */
+  @Column({ name: 'parent_id', type: 'text', nullable: true })
+  parentId: string | null;
 
   /** Sprint donde está. Null: en el backlog. */
   @Column({ name: 'sprint_id', type: 'text', nullable: true })
