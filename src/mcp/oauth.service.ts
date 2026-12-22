@@ -382,6 +382,26 @@ export class OAuthService {
 
   // ---------- Conexiones (pantalla del tracker) ----------
 
+  /** Las conexiones activas del propio usuario (su perfil). */
+  async mias(autor: Autor): Promise<Conexion[]> {
+    const filas = await this.conexiones.find({
+      where: { status: 'activa', userUid: autor.uid },
+      order: { lastUsedAt: { direction: 'DESC', nulls: 'LAST' } },
+      take: 50,
+    });
+    return filas.map((c) => ({
+      id: c.id,
+      app: c.clientName,
+      origen: destinoDe(c.redirectUri).startsWith('Claude Code')
+        ? 'claude_code'
+        : 'claude_ai',
+      usuario: c.userName,
+      foto: null,
+      creada: c.approvedAt ?? c.createdAt,
+      ultimoUso: c.lastUsedAt,
+    }));
+  }
+
   /** Todas las conexiones activas, solo para el admin (tarjeta de solo lectura del panel). */
   async listar(autor: Autor): Promise<Conexion[]> {
     if (!(await this.esAdmin(autor))) {

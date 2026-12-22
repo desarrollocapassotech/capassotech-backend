@@ -184,6 +184,12 @@ export class OAuthController {
 export class ConexionesController {
   constructor(private readonly oauth: OAuthService) {}
 
+  /** Las del propio usuario (cualquiera con sesión). */
+  @Get('mias')
+  mias(@CurrentUser() u: Usuario) {
+    return this.oauth.mias(u);
+  }
+
   /** Solo admin: todas las conexiones activas. */
   @Get()
   listar(@CurrentUser() u: Usuario) {
