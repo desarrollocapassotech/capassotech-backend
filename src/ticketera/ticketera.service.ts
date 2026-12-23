@@ -109,10 +109,10 @@ export const ROLES_HABILITADOS: UserRole[] = [
 ];
 
 /**
- * Avisos por mail (asignación, comentario y cambio de estado). Apagados por ahora (pedido de
- * Elías, 17/12/2026: más adelante se van a hacer); para prenderlos, pasar a true.
+ * Avisos por mail (asignación, comentario y cambio de estado). Prendidos el 23/12/2026 a pedido de
+ * Elías; para apagarlos, pasar a false.
  */
-export const AVISOS_POR_MAIL = false;
+export const AVISOS_POR_MAIL = true;
 
 export interface Autor {
   uid: string;
