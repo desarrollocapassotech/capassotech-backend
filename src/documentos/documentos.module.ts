@@ -30,5 +30,7 @@ import { DocumentosService } from './documentos.service';
   ],
   controllers: [DocumentosController, DocumentosPublicosController],
   providers: [DocumentosService, ResendService],
+  // Tareas muestra los documentos vinculados con estas mismas reglas.
+  exports: [DocumentosService],
 })
 export class DocumentosModule {}

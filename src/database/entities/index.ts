@@ -30,6 +30,7 @@ import { ProjectDocumentEntity } from './project-document.entity';
 import { ProjectDocumentShareEntity } from './project-document-share.entity';
 import { ProjectDocumentEditEntity } from './project-document-edit.entity';
 import { ProjectEntity } from './project.entity';
+import { ProjectTicketDocumentEntity } from './project-ticket-document.entity';
 import {
   ProjectBoardColumnEntity,
   ProjectSprintEntity,
@@ -74,6 +75,7 @@ export * from './project.entity';
 export * from './time-entry.entity';
 export * from './ticket-attachment.entity';
 export * from './project-ticket.entity';
+export * from './project-ticket-document.entity';
 export * from './ticket.entity';
 export * from './ticket-message.entity';
 export * from './vacation.entity';
@@ -97,6 +99,7 @@ export const entities = [
   ProjectTicketEntity,
   ProjectTicketCommentEntity,
   ProjectTicketAttachmentEntity,
+  ProjectTicketDocumentEntity,
   ProjectBoardColumnEntity,
   ProjectSprintEntity,
   TicketGithubEventEntity,

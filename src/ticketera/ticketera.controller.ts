@@ -139,6 +139,27 @@ export class TicketeraController {
     await this.ticketera.borrarComentario(id, comentarioId, u);
   }
 
+  /** Vincula un documento de la sección Documentos que quien pide puede leer. */
+  @Post(':id/documentos')
+  vincularDocumento(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { documentId?: unknown },
+    @CurrentUser() u: Usuario,
+  ) {
+    return this.ticketera.vincularDocumento(id, body ?? {}, u);
+  }
+
+  /** Saca el documento de la tarea; el documento no se borra. */
+  @Delete(':id/documentos/:vinculoId')
+  @HttpCode(204)
+  async quitarDocumento(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('vinculoId', ParseUUIDPipe) vinculoId: string,
+    @CurrentUser() u: Usuario,
+  ) {
+    await this.ticketera.quitarDocumento(id, vinculoId, u);
+  }
+
   @Post(':id/adjuntos')
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: TAMANIO_MAXIMO_ADJUNTO } }),

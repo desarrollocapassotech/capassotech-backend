@@ -453,6 +453,12 @@ export class McpTareasService {
         `Adjuntos: ${d.adjuntosLista.map((x) => x.fileName).join(', ')}`,
       );
     }
+    if (d.documentosLista.length) {
+      out.push(
+        '',
+        `Documentos: ${d.documentosLista.map((x) => `«${x.title}»`).join(', ')}`,
+      );
+    }
     const comentarios = d.comentariosLista;
     if (comentarios.length) {
       const ultimos = comentarios.slice(-10);
