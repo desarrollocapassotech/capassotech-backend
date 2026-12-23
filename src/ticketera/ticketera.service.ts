@@ -26,6 +26,7 @@ import {
   ProjectEntity,
   ProjectTicketAttachmentEntity,
   ProjectTicketCommentEntity,
+  ProjectTicketDocumentEntity,
   ProjectTicketEntity,
   UserRole,
   type EstadoTicket,
@@ -74,6 +75,11 @@ import {
 } from './ticketera.templates';
 import { TableroService } from './tablero.service';
 import { GithubService } from '../github/github.service';
+import { DocumentosService } from '../documentos/documentos.service';
+
+/** Cuántos documentos se pueden vincular a una tarea. */
+export const MAXIMO_DOCUMENTOS_POR_TAREA = 50;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Ven y trabajan los tickets de todos los proyectos. */
 export const ROLES_TODOS = [
@@ -196,11 +202,28 @@ export interface Adjunto {
   puedeEliminar: boolean;
 }
 
+/** Un documento de la sección Documentos vinculado a la tarea. */
+export interface DocumentoDeTarea {
+  /** Id del vínculo (para quitarlo). */
+  id: string;
+  documentId: string;
+  title: string;
+  projectId: string;
+  linkedByName: string;
+  createdAt: Date;
+  /** Última edición del documento. */
+  updatedAt: Date;
+}
+
 export interface DetalleTicket extends ResumenTicket {
   descriptionHtml: string;
   puedeEliminar: boolean;
   comentariosLista: Comentario[];
   adjuntosLista: Adjunto[];
+  /** Solo los documentos vinculados que quien pide puede leer. */
+  documentosLista: DocumentoDeTarea[];
+  /** Vinculados que no puede leer (no se dice cuáles). */
+  documentosOcultos: number;
   horasPorPersona: Array<{ nombre: string; horas: number }>;
   /** Commits y PR de GitHub que mencionan el código de la tarea. */
   github: Awaited<ReturnType<GithubService['deLaTarea']>>;
@@ -215,6 +238,8 @@ export interface Asignable {
 
 export interface Acceso {
   uid: string;
+  /** Para ver los documentos compartidos con su correo. */
+  email: string;
   nombre: string;
   esAdmin: boolean;
   colaboradorId: string | null;
@@ -239,6 +264,8 @@ export class TicketeraService {
     private readonly comentarios: Repository<ProjectTicketCommentEntity>,
     @InjectRepository(ProjectTicketAttachmentEntity)
     private readonly adjuntos: Repository<ProjectTicketAttachmentEntity>,
+    @InjectRepository(ProjectTicketDocumentEntity)
+    private readonly vinculos: Repository<ProjectTicketDocumentEntity>,
     @InjectRepository(ProjectEntity)
     private readonly proyectos: Repository<ProjectEntity>,
     @InjectRepository(CollaboratorEntity)
@@ -251,6 +278,7 @@ export class TicketeraService {
     @Inject(FIREBASE_ADMIN) private readonly firebaseApp: App,
     private readonly tablero: TableroService,
     private readonly github: GithubService,
+    private readonly documentosSvc: DocumentosService,
   ) {}
 
   // ---------- Lectura ----------
@@ -689,6 +717,106 @@ export class TicketeraService {
     this.enSegundoPlano(this.borrarArchivo(adj.storagePath));
   }
 
+  // ---------- Documentos vinculados ----------
+
+  /**
+   * Vincula un documento de la sección Documentos. Lo puede hacer quien ve la tarea y además puede
+   * leer el documento (si no lo ve, para él no existe). El documento no cambia ni se copia.
+   */
+  async vincularDocumento(
+    id: string,
+    body: { documentId?: unknown },
+    autor: Autor,
+  ): Promise<DocumentoDeTarea> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const documentId = body.documentId;
+    if (typeof documentId !== 'string' || !UUID.test(documentId))
+      throw new BadRequestException('Elegí un documento.');
+    const legibles = await this.documentosSvc.legibles([documentId], a);
+    const doc = legibles.get(documentId);
+    if (!doc) throw new NotFoundException('No encontramos ese documento.');
+    const existente = await this.vinculos.findOneBy({
+      ticketId: t.id,
+      documentId,
+    });
+    if (existente) return this.documentoDeTarea(existente, doc);
+    const cantidad = await this.vinculos.countBy({ ticketId: t.id });
+    if (cantidad >= MAXIMO_DOCUMENTOS_POR_TAREA) {
+      throw new BadRequestException(
+        `Una tarea puede tener hasta ${MAXIMO_DOCUMENTOS_POR_TAREA} documentos.`,
+      );
+    }
+    const v = await this.vinculos.save(
+      this.vinculos.create({
+        id: randomUUID(),
+        ticketId: t.id,
+        documentId,
+        linkedByUid: a.uid,
+        linkedByName: a.nombre,
+      }),
+    );
+    return this.documentoDeTarea(v, doc);
+  }
+
+  /** Saca el documento de la tarea (el documento sigue en Documentos). */
+  async quitarDocumento(
+    id: string,
+    vinculoId: string,
+    autor: Autor,
+  ): Promise<void> {
+    const a = await this.acceso(autor);
+    const t = await this.cargar(id, a);
+    const v = await this.vinculos.findOneBy({ id: vinculoId, ticketId: t.id });
+    // Si no puede leer el documento, tampoco ve el vínculo.
+    if (!v || !(await this.documentosSvc.legibles([v.documentId], a)).size)
+      throw new NotFoundException('Ese documento no está en la tarea.');
+    await this.vinculos.delete({ id: v.id });
+  }
+
+  /** Los documentos de la tarea que puede leer, y cuántos más hay que no. */
+  private async documentosDe(
+    t: ProjectTicketEntity,
+    a: Acceso,
+  ): Promise<{ lista: DocumentoDeTarea[]; ocultos: number }> {
+    let vinculos: ProjectTicketDocumentEntity[] = [];
+    try {
+      vinculos = await this.vinculos.find({
+        where: { ticketId: t.id },
+        order: { createdAt: 'ASC' },
+      });
+    } catch (e) {
+      // Sin la migración todavía: la tarea se ve igual, sin documentos.
+      if ((e as { code?: string })?.code !== '42P01') throw e;
+    }
+    if (vinculos.length === 0) return { lista: [], ocultos: 0 };
+    const legibles = await this.documentosSvc.legibles(
+      vinculos.map((v) => v.documentId),
+      a,
+    );
+    const lista: DocumentoDeTarea[] = [];
+    for (const v of vinculos) {
+      const doc = legibles.get(v.documentId);
+      if (doc) lista.push(this.documentoDeTarea(v, doc));
+    }
+    return { lista, ocultos: vinculos.length - lista.length };
+  }
+
+  private documentoDeTarea(
+    v: ProjectTicketDocumentEntity,
+    doc: { title: string; projectId: string; updatedAt: Date },
+  ): DocumentoDeTarea {
+    return {
+      id: v.id,
+      documentId: v.documentId,
+      title: doc.title,
+      projectId: doc.projectId,
+      linkedByName: v.linkedByName,
+      createdAt: v.createdAt,
+      updatedAt: doc.updatedAt,
+    };
+  }
+
   /** Imagen para la descripción o un comentario: misma carpeta y reglas que Documentos. */
   async subirImagen(
     archivo: { buffer: Buffer; size: number } | undefined,
@@ -729,6 +857,7 @@ export class TicketeraService {
       : [];
     const base = {
       uid: autor.uid,
+      email: autor.email ?? '',
       nombre,
       esAdmin: roles.includes(UserRole.ADMIN),
       esQa: roles.includes(UserRole.QA_TESTER),
@@ -1076,7 +1205,7 @@ export class TicketeraService {
     t: ProjectTicketEntity,
     a: Acceso,
   ): Promise<DetalleTicket> {
-    const [[resumen], comentarios, adjuntos, porPersona, github] =
+    const [[resumen], comentarios, adjuntos, porPersona, github, documentos] =
       await Promise.all([
         this.resumenes([t]),
         this.comentarios.find({
@@ -1097,6 +1226,7 @@ export class TicketeraService {
           )
           .catch(() => [] as Array<{ nombre: string; horas: number }>),
         this.github.deLaTarea(t.id),
+        this.documentosDe(t, a),
       ]);
     return {
       ...resumen,
@@ -1104,6 +1234,8 @@ export class TicketeraService {
       puedeEliminar: this.puedeEliminar(t, a),
       comentariosLista: comentarios.map((c) => this.comentario(c, a)),
       adjuntosLista: adjuntos.map((x) => this.adjunto(x, t, a)),
+      documentosLista: documentos.lista,
+      documentosOcultos: documentos.ocultos,
       github,
       horasPorPersona: (
         porPersona as Array<{ nombre: string; horas: number }>

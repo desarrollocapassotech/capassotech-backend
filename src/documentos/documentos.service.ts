@@ -200,6 +200,34 @@ export class DocumentosService {
     return lista.map((d) => this.resumen(d, autor.uid, roles, visible));
   }
 
+  /**
+   * De estos documentos, los que puede leer, con las mismas reglas que la sección (para mostrarlos
+   * vinculados a una tarea). Los que no existen o no ve no vuelven.
+   */
+  async legibles(
+    ids: string[],
+    autor: Autor,
+  ): Promise<Map<string, ResumenDocumento>> {
+    const resultado = new Map<string, ResumenDocumento>();
+    const unicos = [...new Set(ids.filter(Boolean))];
+    if (unicos.length === 0) return resultado;
+    const [lista, roles] = await Promise.all([
+      this.documentos.find({ where: { id: In(unicos) } }),
+      this.roles(autor),
+    ]);
+    if (lista.length === 0) return resultado;
+    const visible = await this.visibilidad(autor, roles);
+    for (const d of lista) {
+      const loVe =
+        !visible ||
+        visible.proyectos.has(d.projectId) ||
+        visible.compartidos.has(d.id) ||
+        visible.propios.has(d.id);
+      if (loVe) resultado.set(d.id, this.resumen(d, autor.uid, roles, visible));
+    }
+    return resultado;
+  }
+
   async detalle(id: string, autor: Autor): Promise<DetalleDocumento> {
     const { d, roles, visible } = await this.paraLeer(id, autor);
     return this.conContenido(d, autor.uid, roles, visible);

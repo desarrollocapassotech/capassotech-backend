@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { GithubModule } from '../github/github.module';
+import { DocumentosModule } from '../documentos/documentos.module';
 import { ResendService } from '../common/resend.service';
 import {
   CollaboratorEntity,
@@ -11,6 +12,7 @@ import {
   ProjectSprintEntity,
   ProjectTicketAttachmentEntity,
   ProjectTicketCommentEntity,
+  ProjectTicketDocumentEntity,
   ProjectTicketEntity,
 } from '../database/entities';
 import { TableroController } from './tablero.controller';
@@ -25,6 +27,7 @@ import { TicketeraService } from './ticketera.service';
       ProjectTicketEntity,
       ProjectTicketCommentEntity,
       ProjectTicketAttachmentEntity,
+      ProjectTicketDocumentEntity,
       ProjectBoardColumnEntity,
       ProjectSprintEntity,
       ProjectEntity,
@@ -33,6 +36,7 @@ import { TicketeraService } from './ticketera.service';
     ]),
     AuthModule,
     GithubModule,
+    DocumentosModule,
   ],
   // TableroController primero: sus rutas no tienen que caer en las de :id de TicketeraController.
   controllers: [TableroController, TicketeraController],
