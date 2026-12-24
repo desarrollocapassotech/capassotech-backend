@@ -595,11 +595,12 @@ export class TicketeraService {
     const c = new ProjectTicketCommentEntity();
     c.id = randomUUID();
     c.ticketId = t.id;
-    c.bodyHtml = await this.comentarioValido(body.bodyHtml);
+    const { html, mencionados } = await this.comentarioValido(body.bodyHtml);
+    c.bodyHtml = html;
     c.authorUid = a.uid;
     c.authorName = a.nombre;
     const guardado = await this.comentarios.save(c);
-    this.avisar(() => this.avisarComentario(t, guardado, a));
+    this.avisar(() => this.avisarComentario(t, guardado, a, mencionados));
     return this.comentario(guardado, a);
   }
 
@@ -618,8 +619,18 @@ export class TicketeraService {
     if (!c) throw new NotFoundException('Comentario no encontrado.');
     if (c.authorUid !== a.uid)
       throw new ForbiddenException('Solo quien lo escribió lo puede editar.');
-    c.bodyHtml = await this.comentarioValido(body.bodyHtml);
-    return this.comentario(await this.comentarios.save(c), a);
+    const antes = new Set(
+      separarMenciones(c.bodyHtml).menciones.map((m) => m.id),
+    );
+    const { html, mencionados } = await this.comentarioValido(body.bodyHtml);
+    c.bodyHtml = html;
+    const guardado = await this.comentarios.save(c);
+    // Al editar, solo avisa a quien se menciona por primera vez.
+    const nuevos = mencionados.filter((x) => !antes.has(x));
+    if (nuevos.length) {
+      this.avisar(() => this.avisarMenciones(t, guardado, a, nuevos));
+    }
+    return this.comentario(guardado, a);
   }
 
   async borrarComentario(
@@ -1006,9 +1017,11 @@ export class TicketeraService {
 
   /**
    * HTML del comentario, saneado. Las menciones (@persona) quedan con el nombre que tiene la
-   * persona en la base. Todavía no avisan por mail.
+   * persona en la base; `mencionados` son los colaboradores que existen (para avisarles por mail).
    */
-  private async comentarioValido(valor: unknown) {
+  private async comentarioValido(
+    valor: unknown,
+  ): Promise<{ html: string; mencionados: string[] }> {
     if (typeof valor !== 'string')
       throw new BadRequestException('Escribí el comentario.');
     if (valor.length > TAMANIO_MAXIMO_COMENTARIO * 2) {
@@ -1034,7 +1047,7 @@ export class TicketeraService {
     if (html.length > TAMANIO_MAXIMO_COMENTARIO) {
       throw new BadRequestException('El comentario es demasiado largo.');
     }
-    return html;
+    return { html, mencionados: personas.map((p) => p.id) };
   }
 
   private estado(valor: unknown): EstadoTicket {
@@ -1369,24 +1382,54 @@ export class TicketeraService {
     );
   }
 
+  /**
+   * Un comentario nuevo: a los mencionados con @, un mail de "te mencionó"; al responsable y a
+   * quien creó la tarea, el comentario (si no los mencionaron, para que no reciban dos). Nunca a
+   * quien comentó.
+   */
   private async avisarComentario(
     t: ProjectTicketEntity,
     c: ProjectTicketCommentEntity,
     a: Acceso,
+    mencionados: string[],
   ) {
-    const ids = interesados(
+    const mencion = interesados(mencionados, a.colaboradorId);
+    const resto = interesados(
       [t.assigneeId, await this.idDelCreador(t)],
       a.colaboradorId,
-    );
-    if (ids.length === 0) return;
+    ).filter((x) => !mencion.includes(x));
+    if (mencion.length) await this.avisarMenciones(t, c, a, mencion);
+    if (resto.length === 0) return;
     const d = await this.datosAviso(t);
     await this.mandar(
-      ids,
+      resto,
       `[${d.codigo}] Nuevo comentario: ${t.title}`,
       correoDeComentario({
         ...d,
         quien: a.nombre,
         texto: textoPlano(c.bodyHtml),
+      }),
+    );
+  }
+
+  /** A quienes mencionaron con @ en un comentario (menos quien lo escribió). */
+  private async avisarMenciones(
+    t: ProjectTicketEntity,
+    c: ProjectTicketCommentEntity,
+    a: Acceso,
+    mencionados: string[],
+  ) {
+    const ids = interesados(mencionados, a.colaboradorId);
+    if (ids.length === 0) return;
+    const d = await this.datosAviso(t);
+    await this.mandar(
+      ids,
+      `[${d.codigo}] ${a.nombre} te mencionó: ${t.title}`,
+      correoDeComentario({
+        ...d,
+        quien: a.nombre,
+        texto: textoPlano(c.bodyHtml),
+        mencion: true,
       }),
     );
   }
