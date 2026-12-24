@@ -161,6 +161,17 @@ describe('ticketera: mails', () => {
     expect(html).toContain('https://tracker.capasso.tech/tareas/x');
   });
 
+  it('mención en un comentario', () => {
+    const html = correoDeComentario({
+      ...d,
+      quien: 'Ana',
+      texto: '@Juan mirá esto',
+      mencion: true,
+    });
+    expect(html).toContain('Ana te mencionó en un comentario de esta tarea');
+    expect(html).toContain('@Juan mirá esto');
+  });
+
   it('comentario y cambio de estado', () => {
     expect(
       correoDeComentario({ ...d, quien: 'Ana', texto: 'Listo <b>' }),

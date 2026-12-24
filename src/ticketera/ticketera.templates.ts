@@ -57,7 +57,7 @@ export function correoDeAsignacion(
 
 /** Al responsable y a quien lo creó, cuando alguien comenta. */
 export function correoDeComentario(
-  d: DatosAviso & { quien: string; texto: string },
+  d: DatosAviso & { quien: string; texto: string; mencion?: boolean },
 ): string {
   const texto = d.texto
     ? `<p style="margin:0 0 4px; padding:12px 16px; background:#f9fafb; border-left:3px solid #d1d5db; font-size:14px; color:#374151; white-space:pre-line;">${escapeHtml(d.texto)}</p>`
@@ -65,7 +65,9 @@ export function correoDeComentario(
   return buildEmailShell({
     eyebrow: 'Tareas',
     title: encabezado(d),
-    intro: `${d.quien} comentó en ${esta(d)} de ${d.proyecto}.`,
+    intro: d.mencion
+      ? `${d.quien} te mencionó en un comentario de ${esta(d)} de ${d.proyecto}.`
+      : `${d.quien} comentó en ${esta(d)} de ${d.proyecto}.`,
     bodyHtml: `${texto}${boton(d.enlace, 'Ver el comentario')}`,
   });
 }
