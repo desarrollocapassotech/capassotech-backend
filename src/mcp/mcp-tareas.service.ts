@@ -12,7 +12,9 @@ import {
   ProjectEntity,
   ProjectTicketEntity,
   type TipoTicket,
+  TaskBillingType,
 } from '../database/entities';
+import { TimeEntriesService } from '../time-entries/time-entries.service';
 import { TableroService, type Sprint } from '../ticketera/tablero.service';
 import { DocumentosService } from '../documentos/documentos.service';
 import { ExtrasService } from '../ticketera/extras.service';
@@ -275,6 +277,27 @@ export const HERRAMIENTAS = [
     },
   },
   {
+    name: 'horas',
+    description:
+      'Carga horas tuyas en una tarea. Primero llamala sin confirmar, mostrale el resumen a la persona y solo si dice que sí repetí con confirmar=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        horas: { type: 'number' },
+        tipoHora: {
+          type: 'string',
+          description:
+            'feature, internal_bug, external_bug, internal_meeting, external_meeting o support. Preguntalo, no lo supongas.',
+        },
+        fecha: { type: 'string', description: 'AAAA-MM-DD (defecto hoy)' },
+        comentario: { type: 'string' },
+        confirmar: { type: 'boolean' },
+      },
+      required: ['tarea', 'horas', 'tipoHora'],
+    },
+  },
+  {
     name: 'sprint',
     description:
       'Crea, inicia o completa un sprint de un proyecto. Las tareas se meten o sacan con actualizar.',
@@ -301,6 +324,11 @@ export const HERRAMIENTAS = [
     },
   },
 ];
+
+/** "other" queda afuera: necesita un nombre propio y se carga en la web. */
+const TIPOS_DE_HORA = Object.values(TaskBillingType).filter(
+  (t) => t !== (TaskBillingType.OTHER as TaskBillingType),
+);
 
 const NOMBRE_CORTO: Record<TipoTicket, string> = {
   epica: 'Épica',
@@ -346,6 +374,7 @@ export class McpTareasService {
     private readonly colaboradores: Repository<CollaboratorEntity>,
     private readonly documentos: DocumentosService,
     private readonly extras: ExtrasService,
+    private readonly horasCargadas: TimeEntriesService,
   ) {}
 
   /** Corre una herramienta. Los errores de permisos o validación vuelven como texto para Claude. */
@@ -387,6 +416,8 @@ export class McpTareasService {
           return await this.leer(args, autor);
         case 'documento':
           return { texto: await this.documento(args, autor) };
+        case 'horas':
+          return { texto: await this.horas(args, autor) };
         case 'actividad':
           return { texto: await this.actividad(args, autor) };
         case 'tablero':
@@ -456,6 +487,49 @@ export class McpTareasService {
     throw new BadRequestException(
       `${parecidos.length > 1 ? 'Varios proyectos coinciden' : 'Proyecto no encontrado'}: ${v}. Opciones: ${opciones}`,
     );
+  }
+
+  // ---------- horas ----------
+
+  /** Solo para quien está conectado, aunque sea admin. No devuelve montos ni tarifas. */
+  async horas(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    if (!a.colaboradorId)
+      throw new BadRequestException('No tenés ficha de colaborador.');
+    const horas = Number(args.horas);
+    if (!(horas > 0 && horas <= 24))
+      throw new BadRequestException('Las horas van entre 0 y 24.');
+    const tipo = TIPOS_DE_HORA.find((x) => String(x) === texto(args.tipoHora));
+    if (!tipo)
+      throw new BadRequestException(`tipoHora: ${TIPOS_DE_HORA.join(', ')}.`);
+    const fecha = texto(args.fecha) || hoyArgentina();
+    const dia = new Date(`${fecha}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(fecha) ||
+      Number.isNaN(dia.getTime()) ||
+      dia.toISOString().slice(0, 10) !== fecha
+    )
+      throw new BadRequestException('La fecha va como AAAA-MM-DD.');
+    const resumen = `${horas} h de ${tipo} en ${t.codigo} «${t.title}» el ${fecha}`;
+    if (args.confirmar !== true) {
+      return `Todavía no se cargó nada. Confirmá con la persona: ${resumen}. Si dice que sí, repetí con confirmar=true.`;
+    }
+    await this.horasCargadas.create(
+      {
+        colaboradorId: a.colaboradorId,
+        taskId: t.codigo,
+        taskTitle: t.title,
+        projectId: t.projectId,
+        date: fecha,
+        hours: horas,
+        comments: texto(args.comentario) || null,
+        taskBillingType: tipo,
+      },
+      // Sin roles a propósito: así el servicio solo deja cargar para uno mismo.
+      { uid: autor.uid, roles: [] },
+    );
+    return `Cargadas: ${resumen}.`;
   }
 
   // ---------- actividad ----------
