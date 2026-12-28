@@ -14,16 +14,44 @@ const sprints = [
 
 const autor = { uid: 'u1', email: 'a@b.com' };
 
+jest.mock('../documentos/documentos.service', () => ({
+  DocumentosService: class {},
+}));
+
 function armar(proyectos: Set<string> | null = null) {
   const acceso = { proyectos, colaboradorId: 'c1' };
+  const adjunto = (id: string, fileName: string, contentType: string) => ({
+    id,
+    fileName,
+    contentType,
+    sizeBytes: 10,
+  });
   const ticketera = {
     acceso: jest.fn().mockResolvedValue(acceso),
+    detalle: jest.fn().mockResolvedValue({
+      documentosLista: [
+        { id: 'v1', documentId: 'd1', title: 'Especificación' },
+      ],
+      adjuntosLista: [
+        adjunto('a1', 'captura.png', 'image/png'),
+        adjunto('a2', 'manual.pdf', 'application/pdf'),
+      ],
+    }),
+    archivo: jest.fn().mockResolvedValue({ buffer: Buffer.from('img') }),
+    vincularDocumento: jest.fn(),
     puedeVer: jest.fn().mockReturnValue(true),
     puedeCompletarSprint: jest.fn().mockReturnValue(true),
     asignables: jest.fn().mockResolvedValue([
       { id: 'c1', nombre: 'Ana', enProyecto: true },
       { id: 'c2', nombre: 'Beto', enProyecto: false },
     ]),
+  };
+  const documentos = {
+    detalle: jest.fn().mockResolvedValue({
+      title: 'Especificación',
+      contentHtml: '<p>' + 'a'.repeat(13000) + '</p>',
+    }),
+    crear: jest.fn().mockResolvedValue({ id: 'd9', title: 'Notas' }),
   };
   const tablero = {
     columnas: jest
@@ -48,17 +76,23 @@ function armar(proyectos: Set<string> | null = null) {
   const svc = new McpTareasService(
     ticketera as never,
     tablero as never,
-    { createQueryBuilder: () => qb } as never,
+    {
+      createQueryBuilder: () => qb,
+      findOneBy: jest
+        .fn()
+        .mockResolvedValue({ id: 't1', codigo: 'BMK-1', projectId: 'p1' }),
+    } as never,
     {
       find: jest
         .fn()
         .mockResolvedValue([{ id: 'p1', name: 'Bambuk', ticketKey: 'BMK' }]),
     } as never,
     { find: jest.fn().mockResolvedValue([]) } as never,
+    documentos as never,
   );
   const condiciones = () =>
     qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0])).join(' | ');
-  return { svc, tablero, condiciones };
+  return { svc, tablero, ticketera, documentos, condiciones };
 }
 
 describe('MCP: filtros de buscar', () => {
@@ -136,5 +170,42 @@ describe('MCP: tablero y sprints', () => {
         autor,
       ),
     ).rejects.toThrow('No hay un único sprint');
+  });
+});
+
+describe('MCP: documentos y adjuntos', () => {
+  it('lee un documento largo en tramos', async () => {
+    const { svc } = armar();
+    const r = await svc.leer({ tarea: 'BMK-1', nombre: 'especific' }, autor);
+    expect(r.texto).toContain('(sigue: desde=12000)');
+  });
+
+  it('devuelve las imágenes y avisa lo que no puede leer', async () => {
+    const { svc, ticketera } = armar();
+    const imagen = await svc.leer(
+      { tarea: 'BMK-1', nombre: 'captura.png' },
+      autor,
+    );
+    expect(imagen.imagen?.mimeType).toBe('image/png');
+    const pdf = await svc.leer({ tarea: 'BMK-1', nombre: 'manual' }, autor);
+    expect(pdf.error).toBe(true);
+    expect(ticketera.archivo).toHaveBeenCalledTimes(1);
+  });
+
+  it('crea el documento en el proyecto de la tarea y lo vincula', async () => {
+    const { svc, documentos, ticketera } = armar();
+    await svc.documento(
+      { tarea: 'BMK-1', accion: 'crear', titulo: 'Notas', contenido: 'hola' },
+      autor,
+    );
+    expect(documentos.crear).toHaveBeenCalledWith(
+      { projectId: 'p1', title: 'Notas', contentHtml: '<p>hola</p>' },
+      autor,
+    );
+    expect(ticketera.vincularDocumento).toHaveBeenCalledWith(
+      't1',
+      { documentId: 'd9' },
+      autor,
+    );
   });
 });

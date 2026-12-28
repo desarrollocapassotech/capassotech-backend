@@ -14,6 +14,7 @@ import {
   type TipoTicket,
 } from '../database/entities';
 import { TableroService, type Sprint } from '../ticketera/tablero.service';
+import { DocumentosService } from '../documentos/documentos.service';
 import {
   ESTADOS,
   NOMBRE_ESTADO,
@@ -40,6 +41,8 @@ import {
 export interface Resultado {
   texto: string;
   error?: boolean;
+  /** Para los adjuntos que son imágenes. */
+  imagen?: { data: string; mimeType: string };
 }
 
 type Args = Record<string, unknown>;
@@ -47,6 +50,10 @@ type Args = Record<string, unknown>;
 const ENUM_ESTADO = ['por_hacer', 'en_curso', 'en_revision', 'hecho'];
 const ENUM_TIPO = TIPOS as string[];
 const ENUM_PRIORIDAD = PRIORIDADES as string[];
+
+/** Cuánto texto de un documento o adjunto va por respuesta, y la imagen más grande que se manda. */
+const LARGO_LECTURA = 12000;
+const MAXIMO_IMAGEN = 4 * 1024 * 1024;
 
 const camposTarea = {
   titulo: { type: 'string' },
@@ -143,6 +150,43 @@ export const HERRAMIENTAS = [
       required: ['proyecto'],
     },
     annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'leer',
+    description:
+      'El contenido de un documento o adjunto de una tarea (texto o imagen). ver muestra los nombres.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        nombre: { type: 'string', description: 'del documento o adjunto' },
+        desde: {
+          type: 'integer',
+          description: 'para seguir leyendo un texto largo',
+        },
+      },
+      required: ['tarea', 'nombre'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'documento',
+    description:
+      'Crea un documento en el proyecto de una tarea y lo vincula, vincula uno que ya existe o le quita el vínculo.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        accion: { type: 'string', enum: ['crear', 'vincular', 'quitar'] },
+        titulo: { type: 'string', description: 'al crear' },
+        contenido: { type: 'string', description: 'markdown, al crear' },
+        documento: {
+          type: 'string',
+          description: 'al vincular: link o id. Al quitar: título',
+        },
+      },
+      required: ['tarea', 'accion'],
+    },
   },
   {
     name: 'crear',
@@ -253,6 +297,7 @@ export class McpTareasService {
     private readonly proyectosRepo: Repository<ProjectEntity>,
     @InjectRepository(CollaboratorEntity)
     private readonly colaboradores: Repository<CollaboratorEntity>,
+    private readonly documentos: DocumentosService,
   ) {}
 
   /** Corre una herramienta. Los errores de permisos o validación vuelven como texto para Claude. */
@@ -290,6 +335,10 @@ export class McpTareasService {
           return { texto: await this.buscar(args, autor) };
         case 'ver':
           return { texto: await this.ver(args, autor) };
+        case 'leer':
+          return await this.leer(args, autor);
+        case 'documento':
+          return { texto: await this.documento(args, autor) };
         case 'tablero':
           return { texto: await this.verTablero(args, autor) };
         case 'sprint':
@@ -357,6 +406,136 @@ export class McpTareasService {
     throw new BadRequestException(
       `${parecidos.length > 1 ? 'Varios proyectos coinciden' : 'Proyecto no encontrado'}: ${v}. Opciones: ${opciones}`,
     );
+  }
+
+  // ---------- documentos y adjuntos ----------
+
+  async leer(args: Args, autor: Autor): Promise<Resultado> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    const d = await this.ticketera.detalle(t.id, autor);
+    const elegido = this.porNombre(
+      [
+        ...d.documentosLista.map((x) => ({
+          nombre: x.title,
+          documentId: x.documentId,
+          adjunto: null,
+        })),
+        ...d.adjuntosLista.map((x) => ({
+          nombre: x.fileName,
+          documentId: null,
+          adjunto: x,
+        })),
+      ],
+      args.nombre,
+      'documentos ni adjuntos',
+    );
+    const desde = Math.max(0, Number(args.desde) || 0);
+    if (elegido.documentId) {
+      const doc = await this.documentos.detalle(elegido.documentId, autor);
+      const cuerpo = htmlATexto(doc.contentHtml, Number.MAX_SAFE_INTEGER);
+      return { texto: this.tramo(doc.title, cuerpo, desde) };
+    }
+    const adjunto = elegido.adjunto!;
+    const esImagen = /^image\/(png|jpeg|gif|webp)$/.test(adjunto.contentType);
+    const esTexto =
+      /^text\/|^application\/(json|xml)$/.test(adjunto.contentType) ||
+      /\.(txt|md|csv|json|xml|log|sql|ya?ml)$/i.test(adjunto.fileName);
+    if (!esImagen && !esTexto) {
+      return {
+        texto: `${adjunto.fileName} (${adjunto.contentType}) no se puede leer desde acá: solo texto e imágenes. Se descarga desde la tarea en el tracker.`,
+        error: true,
+      };
+    }
+    if (esImagen && adjunto.sizeBytes > MAXIMO_IMAGEN) {
+      return {
+        texto: `${adjunto.fileName} pesa demasiado para verla desde acá.`,
+        error: true,
+      };
+    }
+    const f = await this.ticketera.archivo(t.id, adjunto.id, autor);
+    if (esImagen) {
+      return {
+        texto: adjunto.fileName,
+        imagen: {
+          data: f.buffer.toString('base64'),
+          mimeType: adjunto.contentType,
+        },
+      };
+    }
+    return {
+      texto: this.tramo(adjunto.fileName, f.buffer.toString('utf8'), desde),
+    };
+  }
+
+  async documento(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    const accion = texto(args.accion);
+    if (accion === 'crear') {
+      const doc = await this.documentos.crear(
+        {
+          projectId: t.projectId,
+          title: args.titulo,
+          contentHtml: markdownAHtml(args.contenido),
+        },
+        autor,
+      );
+      await this.ticketera.vincularDocumento(
+        t.id,
+        { documentId: doc.id },
+        autor,
+      );
+      return `Documento «${doc.title}» creado y vinculado a ${t.codigo}.`;
+    }
+    if (accion === 'vincular') {
+      const ref = referenciaDeTarea(args.documento);
+      if (!ref || !('id' in ref))
+        throw new BadRequestException('Pasá el link o el id del documento.');
+      const v = await this.ticketera.vincularDocumento(
+        t.id,
+        { documentId: ref.id },
+        autor,
+      );
+      return `«${v.title}» vinculado a ${t.codigo}.`;
+    }
+    if (accion === 'quitar') {
+      const d = await this.ticketera.detalle(t.id, autor);
+      const v = this.porNombre(
+        d.documentosLista.map((x) => ({ nombre: x.title, id: x.id })),
+        args.documento,
+        'documentos',
+      );
+      await this.ticketera.quitarDocumento(t.id, v.id, autor);
+      return `«${v.nombre}» ya no está en ${t.codigo}. El documento sigue en Documentos.`;
+    }
+    throw new BadRequestException('Acción: crear, vincular o quitar.');
+  }
+
+  /** El que se llama así, o el único que contiene ese texto. */
+  private porNombre<T extends { nombre: string }>(
+    lista: T[],
+    valor: unknown,
+    que: string,
+  ): T {
+    const n = normalizar(texto(valor));
+    const exactos = lista.filter((x) => normalizar(x.nombre) === n);
+    const elegidos = exactos.length
+      ? exactos
+      : lista.filter((x) => n && normalizar(x.nombre).includes(n));
+    if (elegidos.length === 1) return elegidos[0];
+    const opciones = lista.map((x) => x.nombre).join(', ');
+    throw new BadRequestException(
+      opciones
+        ? `No hay un único "${texto(valor)}". Opciones: ${opciones}`
+        : `La tarea no tiene ${que}.`,
+    );
+  }
+
+  private tramo(titulo: string, cuerpo: string, desde: number): string {
+    const fin = desde + LARGO_LECTURA;
+    const sigue = fin < cuerpo.length ? `\n(sigue: desde=${fin})` : '';
+    return `${titulo}\n\n${cuerpo.slice(desde, fin)}${sigue}`;
   }
 
   // ---------- tablero y sprints ----------
