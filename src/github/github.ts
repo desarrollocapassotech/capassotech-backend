@@ -38,6 +38,30 @@ export function codigosEn(
   return [...vistos];
 }
 
+/** A qué columna lleva un PR a sus tareas. */
+export type DestinoPorPR = 'revision' | 'hecho';
+
+/** Ramas donde un PR mergeado da la tarea por terminada. */
+const RAMAS_FINALES = ['develop', 'main', 'master'];
+
+/**
+ * Qué hace un evento de PR con sus tareas: abrirlo (o sacarlo de borrador) las pasa a revisión y
+ * mergearlo a una rama principal las termina. Null: no las mueve (un push más, una edición, un
+ * PR cerrado sin mergear), así no se pisa lo que alguien haya movido a mano.
+ */
+export function destinoPorPR(
+  accion: string | undefined,
+  pr: { merged?: boolean; draft?: boolean; base?: { ref?: string } },
+): DestinoPorPR | null {
+  if (accion === 'closed') {
+    return pr.merged && RAMAS_FINALES.includes(pr.base?.ref ?? '')
+      ? 'hecho'
+      : null;
+  }
+  const abre = ['opened', 'reopened', 'ready_for_review'];
+  return accion && abre.includes(accion) && !pr.draft ? 'revision' : null;
+}
+
 /** La firma X-Hub-Signature-256 de GitHub coincide con el cuerpo y el secreto. */
 export function firmaValida(
   secreto: string,

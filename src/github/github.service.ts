@@ -7,7 +7,12 @@ import {
   ProjectTicketEntity,
   TicketGithubEventEntity,
 } from '../database/entities';
-import { codigosEn, primeraLinea } from './github';
+import {
+  codigosEn,
+  destinoPorPR,
+  primeraLinea,
+  type DestinoPorPR,
+} from './github';
 
 interface Repositorio {
   full_name?: string;
@@ -26,7 +31,10 @@ interface EventoPush {
   commits?: Commit[];
 }
 interface EventoPR {
+  action?: string;
   pull_request?: {
+    draft?: boolean;
+    base?: { ref?: string };
     number?: number;
     title?: string;
     html_url?: string;
@@ -53,6 +61,7 @@ type Evento = Omit<
 @Injectable()
 export class GithubService {
   private readonly logger = new Logger(GithubService.name);
+  private mover?: (ticketId: string, destino: DestinoPorPR) => Promise<void>;
 
   constructor(
     @InjectRepository(ProjectEntity)
@@ -62,6 +71,16 @@ export class GithubService {
     @InjectRepository(TicketGithubEventEntity)
     private readonly eventos: Repository<TicketGithubEventEntity>,
   ) {}
+
+  /**
+   * Quién mueve las tareas cuando cambia un PR. Lo registra la ticketera, que es la que conoce el
+   * tablero (este módulo no puede importarla: ella ya lo importa a él).
+   */
+  alCambiarPR(
+    mover: (ticketId: string, destino: DestinoPorPR) => Promise<void>,
+  ) {
+    this.mover = mover;
+  }
 
   async recibir(
     tipo: string | undefined,
@@ -81,7 +100,7 @@ export class GithubService {
     for (const c of e.commits) {
       if (!c.id || !c.message) continue;
       // Los códigos de la rama valen para todos sus commits (feature/VTO-12-carrito).
-      guardados += await this.guardar(repo, codigosEn(c.message, rama), {
+      const tareas = await this.guardar(repo, codigosEn(c.message, rama), {
         kind: 'commit',
         repo,
         ref: c.id,
@@ -92,6 +111,7 @@ export class GithubService {
         branch: rama,
         occurredAt: c.timestamp ? new Date(c.timestamp) : new Date(),
       });
+      guardados += tareas.length;
     }
     return { guardados };
   }
@@ -105,22 +125,38 @@ export class GithubService {
       : p.state === 'closed'
         ? 'closed'
         : 'open';
-    const guardados = await this.guardar(
+    const tareas = await this.guardar(repo, codigosEn(p.title, p.head?.ref), {
+      kind: 'pr',
       repo,
-      codigosEn(p.title, p.head?.ref),
-      {
-        kind: 'pr',
-        repo,
-        ref: String(p.number),
-        title: (p.title ?? `PR #${p.number}`).slice(0, 300),
-        url: p.html_url ?? `https://github.com/${repo}/pull/${p.number}`,
-        author: p.user?.login ?? null,
-        state: estado,
-        branch: p.head?.ref ?? null,
-        occurredAt: new Date(p.updated_at ?? p.created_at ?? Date.now()),
-      },
-    );
-    return { guardados };
+      ref: String(p.number),
+      title: (p.title ?? `PR #${p.number}`).slice(0, 300),
+      url: p.html_url ?? `https://github.com/${repo}/pull/${p.number}`,
+      author: p.user?.login ?? null,
+      state: estado,
+      branch: p.head?.ref ?? null,
+      occurredAt: new Date(p.updated_at ?? p.created_at ?? Date.now()),
+    });
+    const destino = destinoPorPR(e.action, p);
+    if (destino) await this.moverTareas(tareas, destino);
+    return { guardados: tareas.length };
+  }
+
+  /** Una tarea con otro PR todavía abierto no se termina. Un error no hace fallar el webhook. */
+  private async moverTareas(tareas: string[], destino: DestinoPorPR) {
+    for (const ticketId of tareas) {
+      try {
+        if (
+          destino === 'hecho' &&
+          (await this.eventos.countBy({ ticketId, kind: 'pr', state: 'open' }))
+        )
+          continue;
+        await this.mover?.(ticketId, destino);
+      } catch (e) {
+        this.logger.error(
+          `No se pudo mover ${ticketId}: ${(e as Error).message}`,
+        );
+      }
+    }
   }
 
   /** Guarda (o actualiza) el evento en cada tarea mencionada de los proyectos que tienen ese repo. */
@@ -128,14 +164,14 @@ export class GithubService {
     repo: string,
     codigos: string[],
     evento: Evento,
-  ): Promise<number> {
-    if (codigos.length === 0) return 0;
+  ): Promise<string[]> {
+    if (codigos.length === 0) return [];
     const proyectos = await this.proyectos
       .createQueryBuilder('p')
       .select('p.id', 'id')
       .where(':repo = ANY(p.github_repos)', { repo })
       .getRawMany<{ id: string }>();
-    if (proyectos.length === 0) return 0;
+    if (proyectos.length === 0) return [];
     const tareas = await this.tickets.find({
       where: { codigo: In(codigos), projectId: In(proyectos.map((p) => p.id)) },
       select: { id: true },
@@ -153,7 +189,7 @@ export class GithubService {
       this.logger.log(
         `${evento.kind} ${repo}#${evento.ref}: ${tareas.length} tarea(s)`,
       );
-    return tareas.length;
+    return tareas.map((t) => t.id);
   }
 
   /** El historial de GitHub de una tarea: primero los PR, después los commits; los más nuevos arriba. */

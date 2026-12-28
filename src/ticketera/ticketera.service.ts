@@ -75,6 +75,7 @@ import {
 } from './ticketera.templates';
 import { TableroService } from './tablero.service';
 import { GithubService } from '../github/github.service';
+import type { DestinoPorPR } from '../github/github';
 import { DocumentosService } from '../documentos/documentos.service';
 
 /** Cuántos documentos se pueden vincular a una tarea. */
@@ -280,6 +281,38 @@ export class TicketeraService {
     private readonly github: GithubService,
     private readonly documentosSvc: DocumentosService,
   ) {}
+
+  onModuleInit() {
+    this.github.alCambiarPR((id, destino) => this.moverPorGithub(id, destino));
+  }
+
+  /**
+   * La mueve porque cambió un PR que la menciona: a la columna "En revisión" (si el tablero la
+   * tiene) o a la primera de terminadas. Una tarea terminada no vuelve atrás sola.
+   */
+  async moverPorGithub(id: string, destino: DestinoPorPR): Promise<void> {
+    const t = await this.tickets.findOneBy({ id });
+    if (!t || t.status === 'hecho') return;
+    const columnas = await this.tablero.columnas(t.projectId, () => true);
+    const col = columnas.find((c) =>
+      destino === 'hecho'
+        ? c.categoria === 'hecho'
+        : c.nombre.localeCompare('En revisión', 'es', {
+            sensitivity: 'base',
+          }) === 0,
+    );
+    if (!col || col.id === t.columnId) return;
+    const antes = t.status;
+    t.columnId = col.id;
+    t.status = col.categoria;
+    t.position = await this.tablero.finDeColumna(col.id);
+    t.updatedByName = 'GitHub';
+    await this.tickets.save(t);
+    if (t.status !== antes) {
+      const github = { nombre: 'GitHub', colaboradorId: null } as Acceso;
+      this.avisar(() => this.avisarCambioDeEstado(t, antes, github));
+    }
+  }
 
   // ---------- Lectura ----------
 
