@@ -12,8 +12,12 @@ import {
   ProjectEntity,
   ProjectTicketEntity,
   type TipoTicket,
+  TaskBillingType,
 } from '../database/entities';
-import { TableroService } from '../ticketera/tablero.service';
+import { TimeEntriesService } from '../time-entries/time-entries.service';
+import { TableroService, type Sprint } from '../ticketera/tablero.service';
+import { DocumentosService } from '../documentos/documentos.service';
+import { ExtrasService } from '../ticketera/extras.service';
 import {
   ESTADOS,
   NOMBRE_ESTADO,
@@ -30,6 +34,7 @@ import {
 import {
   dia,
   htmlATexto,
+  hoyArgentina,
   markdownAHtml,
   normalizar,
   referenciaDeTarea,
@@ -39,6 +44,8 @@ import {
 export interface Resultado {
   texto: string;
   error?: boolean;
+  /** Para los adjuntos que son imágenes. */
+  imagen?: { data: string; mimeType: string };
 }
 
 type Args = Record<string, unknown>;
@@ -46,6 +53,10 @@ type Args = Record<string, unknown>;
 const ENUM_ESTADO = ['por_hacer', 'en_curso', 'en_revision', 'hecho'];
 const ENUM_TIPO = TIPOS as string[];
 const ENUM_PRIORIDAD = PRIORIDADES as string[];
+
+/** Cuánto texto de un documento o adjunto va por respuesta, y la imagen más grande que se manda. */
+const LARGO_LECTURA = 12000;
+const MAXIMO_IMAGEN = 4 * 1024 * 1024;
 
 const camposTarea = {
   titulo: { type: 'string' },
@@ -59,6 +70,23 @@ const camposTarea = {
   },
   estimadas: { type: 'number', description: 'horas' },
   vence: { type: 'string', description: 'AAAA-MM-DD' },
+  sprint: {
+    type: 'string',
+    description: 'nombre, "activo" o "" para el backlog',
+  },
+};
+
+const camposExtra = {
+  etiquetas: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'reemplaza las que tenga (front, api, worker)',
+  },
+  criterios: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'criterios de aceptación; reemplaza la lista',
+  },
 };
 
 /**
@@ -79,7 +107,10 @@ export const HERRAMIENTAS = [
     inputSchema: {
       type: 'object',
       properties: {
-        texto: { type: 'string', description: 'en título o código' },
+        texto: {
+          type: 'string',
+          description: 'en título, código o descripción',
+        },
         proyecto: { type: 'string', description: 'clave (GYM) o nombre' },
         estado: {
           type: 'string',
@@ -88,6 +119,21 @@ export const HERRAMIENTAS = [
         },
         tipo: { type: 'string', enum: ENUM_TIPO },
         mias: { type: 'boolean', description: 'asignadas a mí' },
+        responsable: {
+          type: 'string',
+          description: 'nombre, "yo" o "" para las sin asignar',
+        },
+        prioridad: { type: 'string', enum: ENUM_PRIORIDAD },
+        etiqueta: { type: 'string' },
+        vencidas: {
+          type: 'boolean',
+          description: 'con fecha pasada y sin terminar',
+        },
+        sprint: {
+          type: 'string',
+          description:
+            '"activo", "backlog" o nombre (un nombre necesita proyecto)',
+        },
         padre: {
           type: 'string',
           description: 'código de épica o historia: sus hijas',
@@ -110,6 +156,71 @@ export const HERRAMIENTAS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: 'tablero',
+    description:
+      'De un proyecto: columnas, sprints abiertos y personas a las que se puede asignar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+      },
+      required: ['proyecto'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'leer',
+    description:
+      'El contenido de un documento o adjunto de una tarea (texto o imagen). ver muestra los nombres.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        nombre: { type: 'string', description: 'del documento o adjunto' },
+        desde: {
+          type: 'integer',
+          description: 'para seguir leyendo un texto largo',
+        },
+      },
+      required: ['tarea', 'nombre'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'documento',
+    description:
+      'Crea un documento en el proyecto de una tarea y lo vincula, vincula uno que ya existe o le quita el vínculo.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        accion: { type: 'string', enum: ['crear', 'vincular', 'quitar'] },
+        titulo: { type: 'string', description: 'al crear' },
+        contenido: { type: 'string', description: 'markdown, al crear' },
+        documento: {
+          type: 'string',
+          description: 'al vincular: link o id. Al quitar: título',
+        },
+      },
+      required: ['tarea', 'accion'],
+    },
+  },
+  {
+    name: 'actividad',
+    description:
+      'Qué cambió en las tareas de un proyecto (estado, responsable, sprint). Por defecto, los últimos 7 días.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+        desde: { type: 'string', description: 'AAAA-MM-DD' },
+        hasta: { type: 'string', description: 'AAAA-MM-DD' },
+      },
+      required: ['proyecto'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'crear',
     description:
       'Crea una o varias tareas en un proyecto. Para armar épica > historias > subtareas en una llamada, poné ref a cada una y padreRef en las hijas. padre = código de una tarea existente.',
@@ -125,6 +236,7 @@ export const HERRAMIENTAS = [
             type: 'object',
             properties: {
               ...camposTarea,
+              ...camposExtra,
               padre: { type: 'string' },
               ref: { type: 'string' },
               padreRef: { type: 'string' },
@@ -147,11 +259,76 @@ export const HERRAMIENTAS = [
         comentario: { type: 'string', description: 'markdown' },
         ...camposTarea,
         padre: { type: 'string', description: 'código, "" para sacarla' },
+        ...camposExtra,
+        marcar: {
+          type: 'array',
+          items: { type: 'integer' },
+          description: 'números de criterios cumplidos (ver los muestra)',
+        },
+        desmarcar: { type: 'array', items: { type: 'integer' } },
+        bloqueadaPor: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'códigos que la bloquean (se suman)',
+        },
+        desbloquear: { type: 'array', items: { type: 'string' } },
       },
       required: ['tarea'],
     },
   },
+  {
+    name: 'horas',
+    description:
+      'Carga horas tuyas en una tarea. Primero llamala sin confirmar, mostrale el resumen a la persona y solo si dice que sí repetí con confirmar=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarea: { type: 'string', description: 'código o link' },
+        horas: { type: 'number' },
+        tipoHora: {
+          type: 'string',
+          description:
+            'feature, internal_bug, external_bug, internal_meeting, external_meeting o support. Preguntalo, no lo supongas.',
+        },
+        fecha: { type: 'string', description: 'AAAA-MM-DD (defecto hoy)' },
+        comentario: { type: 'string' },
+        confirmar: { type: 'boolean' },
+      },
+      required: ['tarea', 'horas', 'tipoHora'],
+    },
+  },
+  {
+    name: 'sprint',
+    description:
+      'Crea, inicia o completa un sprint de un proyecto. Las tareas se meten o sacan con actualizar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+        accion: { type: 'string', enum: ['crear', 'iniciar', 'completar'] },
+        sprint: {
+          type: 'string',
+          description: 'nombre del sprint a iniciar o completar',
+        },
+        nombre: { type: 'string' },
+        objetivo: { type: 'string' },
+        inicio: { type: 'string', description: 'AAAA-MM-DD' },
+        fin: { type: 'string', description: 'AAAA-MM-DD' },
+        moverA: {
+          type: 'string',
+          description:
+            'al completar: sprint que recibe lo pendiente (defecto, backlog)',
+        },
+      },
+      required: ['proyecto', 'accion'],
+    },
+  },
 ];
+
+/** "other" queda afuera: necesita un nombre propio y se carga en la web. */
+const TIPOS_DE_HORA = Object.values(TaskBillingType).filter(
+  (t) => t !== (TaskBillingType.OTHER as TaskBillingType),
+);
 
 const NOMBRE_CORTO: Record<TipoTicket, string> = {
   epica: 'Épica',
@@ -178,6 +355,9 @@ const SINONIMOS_TIPO: Record<string, TipoTicket> = {
 };
 
 const texto = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+const numeros = (v: unknown) => (Array.isArray(v) ? v.map(Number) : []);
+const codigos = (v: unknown) =>
+  Array.isArray(v) ? v.map(texto).filter(Boolean) : [];
 
 @Injectable()
 export class McpTareasService {
@@ -192,6 +372,9 @@ export class McpTareasService {
     private readonly proyectosRepo: Repository<ProjectEntity>,
     @InjectRepository(CollaboratorEntity)
     private readonly colaboradores: Repository<CollaboratorEntity>,
+    private readonly documentos: DocumentosService,
+    private readonly extras: ExtrasService,
+    private readonly horasCargadas: TimeEntriesService,
   ) {}
 
   /** Corre una herramienta. Los errores de permisos o validación vuelven como texto para Claude. */
@@ -229,6 +412,18 @@ export class McpTareasService {
           return { texto: await this.buscar(args, autor) };
         case 'ver':
           return { texto: await this.ver(args, autor) };
+        case 'leer':
+          return await this.leer(args, autor);
+        case 'documento':
+          return { texto: await this.documento(args, autor) };
+        case 'horas':
+          return { texto: await this.horas(args, autor) };
+        case 'actividad':
+          return { texto: await this.actividad(args, autor) };
+        case 'tablero':
+          return { texto: await this.verTablero(args, autor) };
+        case 'sprint':
+          return { texto: await this.sprint(args, autor) };
         case 'crear':
           return await this.crear(args, autor);
         case 'actualizar':
@@ -294,6 +489,352 @@ export class McpTareasService {
     );
   }
 
+  // ---------- horas ----------
+
+  /** Solo para quien está conectado, aunque sea admin. No devuelve montos ni tarifas. */
+  async horas(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    if (!a.colaboradorId)
+      throw new BadRequestException('No tenés ficha de colaborador.');
+    const horas = Number(args.horas);
+    if (!(horas > 0 && horas <= 24))
+      throw new BadRequestException('Las horas van entre 0 y 24.');
+    const tipo = TIPOS_DE_HORA.find((x) => String(x) === texto(args.tipoHora));
+    if (!tipo)
+      throw new BadRequestException(`tipoHora: ${TIPOS_DE_HORA.join(', ')}.`);
+    const fecha = texto(args.fecha) || hoyArgentina();
+    const dia = new Date(`${fecha}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(fecha) ||
+      Number.isNaN(dia.getTime()) ||
+      dia.toISOString().slice(0, 10) !== fecha
+    )
+      throw new BadRequestException('La fecha va como AAAA-MM-DD.');
+    const resumen = `${horas} h de ${tipo} en ${t.codigo} «${t.title}» el ${fecha}`;
+    if (args.confirmar !== true) {
+      return `Todavía no se cargó nada. Confirmá con la persona: ${resumen}. Si dice que sí, repetí con confirmar=true.`;
+    }
+    await this.horasCargadas.create(
+      {
+        colaboradorId: a.colaboradorId,
+        taskId: t.codigo,
+        taskTitle: t.title,
+        projectId: t.projectId,
+        date: fecha,
+        hours: horas,
+        comments: texto(args.comentario) || null,
+        taskBillingType: tipo,
+      },
+      // Sin roles a propósito: así el servicio solo deja cargar para uno mismo.
+      { uid: autor.uid, roles: [] },
+    );
+    return `Cargadas: ${resumen}.`;
+  }
+
+  // ---------- actividad ----------
+
+  async actividad(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const hasta = texto(args.hasta) || hoyArgentina();
+    const desde =
+      texto(args.desde) ||
+      hoyArgentina(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+    const lista = await this.extras.actividadDelProyecto(
+      p.id,
+      desde,
+      hasta,
+      autor,
+    );
+    if (lista.length === 0) return `Sin actividad del ${desde} al ${hasta}.`;
+    const lineas = lista.slice(0, 100).map((m) => {
+      const que =
+        m.campo === 'creada'
+          ? 'creada'
+          : `${m.campo}: ${m.antes} → ${m.despues}`;
+      return `${dia(m.fecha)} · ${m.codigo} · ${que} · ${m.quien} · ${m.titulo}`;
+    });
+    if (lista.length > 100)
+      lineas.push(`(${lista.length - 100} más: acotá las fechas)`);
+    return lineas.join('\n');
+  }
+
+  /** Etiquetas, criterios y dependencias pedidos al crear o actualizar. */
+  private async guardarExtras(
+    id: string,
+    args: Args,
+    autor: Autor,
+  ): Promise<boolean> {
+    let hubo = false;
+    if (args.etiquetas !== undefined) {
+      await this.extras.guardarEtiquetas(id, args.etiquetas, autor);
+      hubo = true;
+    }
+    const marcar = numeros(args.marcar);
+    const desmarcar = numeros(args.desmarcar);
+    if (args.criterios !== undefined || marcar.length || desmarcar.length) {
+      const actuales = (await this.extras.deLaTarea(id, autor)).criterios;
+      let lista = actuales;
+      if (args.criterios !== undefined) {
+        if (!Array.isArray(args.criterios))
+          throw new BadRequestException('criterios es una lista de textos.');
+        // Los que siguen iguales conservan si ya estaban cumplidos.
+        lista = args.criterios.map((c) => ({
+          texto: texto(c),
+          hecho: actuales.some((x) => x.texto === texto(c) && x.hecho),
+        }));
+      }
+      const fuera = [...marcar, ...desmarcar].find(
+        (n) => n < 1 || n > lista.length,
+      );
+      if (fuera !== undefined)
+        throw new BadRequestException(`No hay un criterio ${fuera}.`);
+      lista = lista.map((c, i) => ({
+        texto: c.texto,
+        hecho: desmarcar.includes(i + 1)
+          ? false
+          : marcar.includes(i + 1) || c.hecho,
+      }));
+      await this.extras.guardarCriterios(id, lista, autor);
+      hubo = true;
+    }
+    for (const codigo of codigos(args.bloqueadaPor)) {
+      await this.extras.bloquear(id, codigo, 'bloqueada_por', autor);
+      hubo = true;
+    }
+    for (const codigo of codigos(args.desbloquear)) {
+      await this.extras.desbloquear(id, codigo, autor);
+      hubo = true;
+    }
+    return hubo;
+  }
+
+  // ---------- documentos y adjuntos ----------
+
+  async leer(args: Args, autor: Autor): Promise<Resultado> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    const d = await this.ticketera.detalle(t.id, autor);
+    const elegido = this.porNombre(
+      [
+        ...d.documentosLista.map((x) => ({
+          nombre: x.title,
+          documentId: x.documentId,
+          adjunto: null,
+        })),
+        ...d.adjuntosLista.map((x) => ({
+          nombre: x.fileName,
+          documentId: null,
+          adjunto: x,
+        })),
+      ],
+      args.nombre,
+      'documentos ni adjuntos',
+    );
+    const desde = Math.max(0, Number(args.desde) || 0);
+    if (elegido.documentId) {
+      const doc = await this.documentos.detalle(elegido.documentId, autor);
+      const cuerpo = htmlATexto(doc.contentHtml, Number.MAX_SAFE_INTEGER);
+      return { texto: this.tramo(doc.title, cuerpo, desde) };
+    }
+    const adjunto = elegido.adjunto!;
+    const esImagen = /^image\/(png|jpeg|gif|webp)$/.test(adjunto.contentType);
+    const esTexto =
+      /^text\/|^application\/(json|xml)$/.test(adjunto.contentType) ||
+      /\.(txt|md|csv|json|xml|log|sql|ya?ml)$/i.test(adjunto.fileName);
+    if (!esImagen && !esTexto) {
+      return {
+        texto: `${adjunto.fileName} (${adjunto.contentType}) no se puede leer desde acá: solo texto e imágenes. Se descarga desde la tarea en el tracker.`,
+        error: true,
+      };
+    }
+    if (esImagen && adjunto.sizeBytes > MAXIMO_IMAGEN) {
+      return {
+        texto: `${adjunto.fileName} pesa demasiado para verla desde acá.`,
+        error: true,
+      };
+    }
+    const f = await this.ticketera.archivo(t.id, adjunto.id, autor);
+    if (esImagen) {
+      return {
+        texto: adjunto.fileName,
+        imagen: {
+          data: f.buffer.toString('base64'),
+          mimeType: adjunto.contentType,
+        },
+      };
+    }
+    return {
+      texto: this.tramo(adjunto.fileName, f.buffer.toString('utf8'), desde),
+    };
+  }
+
+  async documento(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const t = await this.tarea(args.tarea, a);
+    const accion = texto(args.accion);
+    if (accion === 'crear') {
+      const doc = await this.documentos.crear(
+        {
+          projectId: t.projectId,
+          title: args.titulo,
+          contentHtml: markdownAHtml(args.contenido),
+        },
+        autor,
+      );
+      await this.ticketera.vincularDocumento(
+        t.id,
+        { documentId: doc.id },
+        autor,
+      );
+      return `Documento «${doc.title}» creado y vinculado a ${t.codigo}.`;
+    }
+    if (accion === 'vincular') {
+      const ref = referenciaDeTarea(args.documento);
+      if (!ref || !('id' in ref))
+        throw new BadRequestException('Pasá el link o el id del documento.');
+      const v = await this.ticketera.vincularDocumento(
+        t.id,
+        { documentId: ref.id },
+        autor,
+      );
+      return `«${v.title}» vinculado a ${t.codigo}.`;
+    }
+    if (accion === 'quitar') {
+      const d = await this.ticketera.detalle(t.id, autor);
+      const v = this.porNombre(
+        d.documentosLista.map((x) => ({ nombre: x.title, id: x.id })),
+        args.documento,
+        'documentos',
+      );
+      await this.ticketera.quitarDocumento(t.id, v.id, autor);
+      return `«${v.nombre}» ya no está en ${t.codigo}. El documento sigue en Documentos.`;
+    }
+    throw new BadRequestException('Acción: crear, vincular o quitar.');
+  }
+
+  /** El que se llama así, o el único que contiene ese texto. */
+  private porNombre<T extends { nombre: string }>(
+    lista: T[],
+    valor: unknown,
+    que: string,
+  ): T {
+    const n = normalizar(texto(valor));
+    const exactos = lista.filter((x) => normalizar(x.nombre) === n);
+    const elegidos = exactos.length
+      ? exactos
+      : lista.filter((x) => n && normalizar(x.nombre).includes(n));
+    if (elegidos.length === 1) return elegidos[0];
+    const opciones = lista.map((x) => x.nombre).join(', ');
+    throw new BadRequestException(
+      opciones
+        ? `No hay un único "${texto(valor)}". Opciones: ${opciones}`
+        : `La tarea no tiene ${que}.`,
+    );
+  }
+
+  private tramo(titulo: string, cuerpo: string, desde: number): string {
+    const fin = desde + LARGO_LECTURA;
+    const sigue = fin < cuerpo.length ? `\n(sigue: desde=${fin})` : '';
+    return `${titulo}\n\n${cuerpo.slice(desde, fin)}${sigue}`;
+  }
+
+  // ---------- tablero y sprints ----------
+
+  async verTablero(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const [columnas, sprints, personas] = await Promise.all([
+      this.columnas(p.id, a),
+      this.sprints(p.id, a),
+      this.ticketera.asignables(p.id, autor),
+    ]);
+    const abiertos = sprints.filter((s) => s.estado !== 'cerrado');
+    const delProyecto = personas.filter((x) => x.enProyecto);
+    const otros = personas.filter((x) => !x.enProyecto);
+    const out = [
+      `${p.name}${p.ticketKey ? ` (${p.ticketKey})` : ''}`,
+      `Columnas: ${columnas.map((c) => `${c.nombre} [${c.categoria}]`).join(', ')}`,
+      abiertos.length ? 'Sprints:' : 'Sprints: ninguno abierto',
+      ...abiertos.map((s) => this.lineaSprint(s)),
+      `Del proyecto: ${delProyecto.map((x) => x.nombre).join(', ') || 'nadie'}`,
+    ];
+    if (otros.length)
+      out.push(`Otras personas: ${otros.map((x) => x.nombre).join(', ')}`);
+    return out.join('\n');
+  }
+
+  async sprint(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const puedeVer = (id: string) => this.ticketera.puedeVer(a, id);
+    const datos = {
+      nombre: args.nombre,
+      objetivo: args.objetivo,
+      inicio: args.inicio,
+      fin: args.fin,
+    };
+    const accion = texto(args.accion);
+    if (accion === 'crear') {
+      const s = await this.tablero.crearSprint(p.id, datos, puedeVer);
+      return `Sprint creado\n${this.lineaSprint(s)}`;
+    }
+    if (accion !== 'iniciar' && accion !== 'completar')
+      throw new BadRequestException('Acción: crear, iniciar o completar.');
+    const sprints = await this.sprints(p.id, a);
+    if (accion === 'iniciar') {
+      const elegido = this.elegirSprint(sprints, args.sprint);
+      const s = await this.tablero.iniciarSprint(elegido.id, datos, puedeVer);
+      return `Sprint iniciado\n${this.lineaSprint(s)}`;
+    }
+    const elegido = this.elegirSprint(sprints, args.sprint || 'activo');
+    const destino = texto(args.moverA);
+    const r = await this.tablero.completarSprint(
+      elegido.id,
+      destino && normalizar(destino) !== 'backlog'
+        ? this.elegirSprint(sprints, destino).id
+        : null,
+      puedeVer,
+      (id) => this.ticketera.puedeCompletarSprint(a, id),
+      a.nombre,
+    );
+    return `${r.sprint.nombre} completado: ${r.terminadas} terminadas, ${r.movidas} pasaron a ${destino || 'backlog'}.`;
+  }
+
+  private sprints(projectId: string, a: Acceso): Promise<Sprint[]> {
+    return this.tablero.sprints(projectId, (id) =>
+      this.ticketera.puedeVer(a, id),
+    );
+  }
+
+  private lineaSprint(s: Sprint): string {
+    const fechas =
+      s.inicio || s.fin ? ` · ${s.inicio ?? '?'} a ${s.fin ?? '?'}` : '';
+    const objetivo = s.objetivo ? ` · ${s.objetivo}` : '';
+    return `- ${s.nombre} (${s.estado})${fechas}${objetivo}`;
+  }
+
+  /** El sprint abierto que se pidió: "activo", el nombre o una parte que no se repita. */
+  private elegirSprint(lista: Sprint[], valor: unknown): Sprint {
+    const n = normalizar(texto(valor));
+    const abiertos = lista.filter((s) => s.estado !== 'cerrado');
+    let elegidos: Sprint[] = [];
+    if (n === 'activo') {
+      elegidos = abiertos.filter((s) => s.estado === 'activo');
+    } else if (n) {
+      const exactos = lista.filter((s) => normalizar(s.nombre) === n);
+      elegidos = exactos.length
+        ? exactos
+        : abiertos.filter((s) => normalizar(s.nombre).includes(n));
+    }
+    if (elegidos.length === 1) return elegidos[0];
+    const opciones = abiertos.map((s) => s.nombre).join(', ') || 'ninguno';
+    throw new BadRequestException(
+      `${n ? `No hay un único sprint "${texto(valor)}"` : 'Falta el sprint'}. Abiertos: ${opciones}.`,
+    );
+  }
+
   // ---------- buscar ----------
 
   async buscar(args: Args, autor: Autor): Promise<string> {
@@ -338,6 +879,45 @@ export class McpTareasService {
       if (!a.colaboradorId) return 'Sin resultados.';
       qb.andWhere('t.assignee_id = :yo', { yo: a.colaboradorId });
     }
+    if (typeof args.responsable === 'string') {
+      const id = await this.responsable(args.responsable, a);
+      if (id) qb.andWhere('t.assignee_id = :resp', { resp: id });
+      else qb.andWhere('t.assignee_id IS NULL');
+    }
+    if (texto(args.prioridad)) {
+      qb.andWhere('t.priority = :prioridad', {
+        prioridad: this.prioridad(args.prioridad),
+      });
+    }
+    if (texto(args.etiqueta)) {
+      qb.andWhere(
+        't.id IN (SELECT l.ticket_id FROM tracker.project_ticket_labels l WHERE l.label = :etiqueta)',
+        { etiqueta: texto(args.etiqueta).toLowerCase() },
+      );
+    }
+    if (args.vencidas === true) {
+      qb.andWhere("t.due_date < :hoy AND t.status <> 'hecho'", {
+        hoy: hoyArgentina(),
+      });
+    }
+    const enSprint = normalizar(texto(args.sprint));
+    if (enSprint === 'backlog') {
+      qb.andWhere('t.sprint_id IS NULL');
+    } else if (enSprint && projectId) {
+      const s = this.elegirSprint(
+        await this.sprints(projectId, a),
+        args.sprint,
+      );
+      qb.andWhere('t.sprint_id = :sprint', { sprint: s.id });
+    } else if (enSprint === 'activo') {
+      qb.andWhere(
+        "t.sprint_id IN (SELECT s.id FROM tracker.project_sprints s WHERE s.state = 'activo')",
+      );
+    } else if (enSprint) {
+      throw new BadRequestException(
+        'Para buscar por el nombre de un sprint, indicá el proyecto.',
+      );
+    }
     if (texto(args.padre)) {
       const padre = await this.tarea(args.padre, a);
       qb.andWhere('t.parent_id = :padre', { padre: padre.id });
@@ -345,7 +925,10 @@ export class McpTareasService {
     const q = texto(args.texto);
     if (q) {
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      qb.andWhere('(t.title ILIKE :q OR t.codigo ILIKE :q)', { q: like });
+      qb.andWhere(
+        "(t.title ILIKE :q OR t.codigo ILIKE :q OR regexp_replace(t.description_html, '<[^>]+>', ' ', 'g') ILIKE :q)",
+        { q: like },
+      );
     }
     const filas = await qb
       .orderBy('t.updated_at', 'DESC')
@@ -425,15 +1008,39 @@ export class McpTareasService {
     }
     for (const x of cadena)
       out.push(`${NOMBRE_CORTO[x.type]}: ${x.codigo} ${x.title}`);
+    const sprint = d.sprintId
+      ? (await this.sprints(t.projectId, a)).find((s) => s.id === d.sprintId)
+      : undefined;
     const datos = [
       `Responsable: ${d.assigneeName ?? 'sin asignar'}`,
       `Creó: ${d.createdByName}`,
       d.dueDate ? `Vence: ${d.dueDate}` : '',
+      sprint ? `Sprint: ${sprint.nombre}` : '',
       d.estimatedHours != null ? `Estimadas: ${d.estimatedHours} h` : '',
     ].filter(Boolean);
     out.push(datos.join(' · '));
     const descripcion = htmlATexto(d.descriptionHtml);
     if (descripcion) out.push('', 'Descripción:', descripcion);
+    const x = await this.extras.deLaTarea(t.id, autor);
+    if (x.etiquetas.length) out.push(`Etiquetas: ${x.etiquetas.join(', ')}`);
+    for (const [titulo, lista] of [
+      ['Bloqueada por', x.bloqueadaPor],
+      ['Bloquea a', x.bloquea],
+    ] as const) {
+      if (lista.length)
+        out.push(
+          `${titulo}: ${lista.map((r) => `${r.codigo}${r.terminada ? ' (hecha)' : ''}`).join(', ')}`,
+        );
+    }
+    if (x.criterios.length) {
+      out.push(
+        '',
+        'Criterios de aceptación:',
+        ...x.criterios.map(
+          (c, i) => `${i + 1}. [${c.hecho ? 'x' : ' '}] ${c.texto}`,
+        ),
+      );
+    }
     if (hijas.length) {
       out.push('', `Hijas (${hijas.length}):`, ...(await this.lineas(hijas)));
     }
@@ -513,6 +1120,9 @@ export class McpTareasService {
     const columnas = items.some((it) => texto(it.estado))
       ? await this.columnas(p.id, a)
       : [];
+    const sprints = items.some((it) => texto(it.sprint))
+      ? await this.sprints(p.id, a)
+      : [];
     const preparados: Array<{ datos: DatosTicket; padreRef: number | null }> =
       [];
     for (const [i, it] of items.entries()) {
@@ -533,7 +1143,7 @@ export class McpTareasService {
         title: titulo,
         type: tipo,
         descriptionHtml: markdownAHtml(it.descripcion),
-        ...(await this.campos(it, a, columnas)),
+        ...(await this.campos(it, a, columnas, sprints)),
       };
       const padreRef = texto(it.padreRef);
       if (padreRef && !refs.has(padreRef)) {
@@ -567,6 +1177,8 @@ export class McpTareasService {
         const en =
           padreRef !== null ? ` (en ${creadas.get(padreRef)!.codigo})` : '';
         lineas.push(`${d.codigo} · ${NOMBRE_CORTO[d.type]} · ${d.title}${en}`);
+        // Después de anotarla: si esto falla, la respuesta igual dice que la tarea se creó.
+        await this.guardarExtras(d.id, items[i], autor);
       } catch (e) {
         if (!(e instanceof HttpException)) throw e;
         const hechas = lineas.length
@@ -607,7 +1219,10 @@ export class McpTareasService {
     const columnas = texto(args.estado)
       ? await this.columnas(t.projectId, a)
       : [];
-    const datos: DatosTicket = await this.campos(args, a, columnas);
+    const sprints = texto(args.sprint)
+      ? await this.sprints(t.projectId, a)
+      : [];
+    const datos: DatosTicket = await this.campos(args, a, columnas, sprints);
     if (args.titulo !== undefined) datos.title = texto(args.titulo);
     if (args.descripcion !== undefined)
       datos.descriptionHtml = markdownAHtml(args.descripcion);
@@ -619,7 +1234,8 @@ export class McpTareasService {
     }
     const cambios = Object.keys(datos).length > 0;
     const comentario = markdownAHtml(args.comentario);
-    if (!cambios && !comentario)
+    const hayExtras = await this.guardarExtras(t.id, args, autor);
+    if (!cambios && !comentario && !hayExtras)
       throw new BadRequestException('No mandaste nada para cambiar.');
     let resumen = '';
     if (cambios) {
@@ -632,7 +1248,7 @@ export class McpTareasService {
         ? `${resumen}\nComentario agregado.`
         : `${t.codigo}: comentario agregado.`;
     }
-    return resumen;
+    return resumen || `${t.codigo}: actualizada.`;
   }
 
   // ---------- Ayudas ----------
@@ -642,18 +1258,16 @@ export class McpTareasService {
     it: Args,
     a: Acceso,
     columnas: Array<{ id: string; nombre: string }>,
+    sprints: Sprint[],
   ): Promise<DatosTicket> {
     const d: DatosTicket = {};
     if (it.responsable !== undefined)
       d.assigneeId = await this.responsable(it.responsable, a);
-    if (texto(it.prioridad)) {
-      const p = normalizar(texto(it.prioridad));
-      if (!ENUM_PRIORIDAD.includes(p)) {
-        throw new BadRequestException(
-          `Prioridad: ${ENUM_PRIORIDAD.join(', ')}.`,
-        );
-      }
-      d.priority = p;
+    if (texto(it.prioridad)) d.priority = this.prioridad(it.prioridad);
+    if (it.sprint !== undefined) {
+      const s = normalizar(texto(it.sprint));
+      d.sprintId =
+        !s || s === 'backlog' ? null : this.elegirSprint(sprints, it.sprint).id;
     }
     if (it.estimadas !== undefined) d.estimatedHours = it.estimadas;
     if (it.vence !== undefined) d.dueDate = texto(it.vence) || null;
@@ -681,6 +1295,14 @@ export class McpTareasService {
       ) ??
       null
     );
+  }
+
+  private prioridad(valor: unknown): string {
+    const p = normalizar(texto(valor));
+    if (!ENUM_PRIORIDAD.includes(p)) {
+      throw new BadRequestException(`Prioridad: ${ENUM_PRIORIDAD.join(', ')}.`);
+    }
+    return p;
   }
 
   private tipo(valor: unknown): TipoTicket {

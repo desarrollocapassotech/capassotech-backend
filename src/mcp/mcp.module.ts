@@ -9,6 +9,8 @@ import {
   ProjectTicketEntity,
 } from '../database/entities';
 import { TicketeraModule } from '../ticketera/ticketera.module';
+import { DocumentosModule } from '../documentos/documentos.module';
+import { TimeEntriesModule } from '../time-entries/time-entries.module';
 import { McpController } from './mcp.controller';
 import { McpTareasService } from './mcp-tareas.service';
 import { ConexionesController, OAuthController } from './oauth.controller';
@@ -26,6 +28,8 @@ import { OAuthService } from './oauth.service';
     ]),
     AuthModule,
     TicketeraModule,
+    DocumentosModule,
+    TimeEntriesModule,
   ],
   controllers: [OAuthController, ConexionesController, McpController],
   providers: [OAuthService, McpTareasService],

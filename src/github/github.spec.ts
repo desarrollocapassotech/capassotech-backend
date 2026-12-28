@@ -1,5 +1,11 @@
 import { createHmac } from 'crypto';
-import { codigosEn, firmaValida, normalizarRepo, primeraLinea } from './github';
+import {
+  codigosEn,
+  firmaValida,
+  normalizarRepo,
+  primeraLinea,
+  destinoPorPR,
+} from './github';
 
 describe('normalizarRepo', () => {
   it('acepta owner/repo, URLs y SSH', () => {
@@ -32,6 +38,29 @@ describe('codigosEn', () => {
   });
   it('no toma partes de otras palabras', () => {
     expect(codigosEn('utf-8 y abcVTO-1x', 'sha256')).toEqual(['UTF-8']);
+  });
+});
+
+describe('destinoPorPR', () => {
+  const pr = (extra = {}) => ({ base: { ref: 'develop' }, ...extra });
+
+  it('abrir lo pasa a revisión, salvo que sea borrador', () => {
+    expect(destinoPorPR('opened', pr())).toBe('revision');
+    expect(destinoPorPR('ready_for_review', pr())).toBe('revision');
+    expect(destinoPorPR('opened', pr({ draft: true }))).toBeNull();
+  });
+
+  it('mergear a una rama principal lo termina', () => {
+    expect(destinoPorPR('closed', pr({ merged: true }))).toBe('hecho');
+    expect(
+      destinoPorPR('closed', { merged: true, base: { ref: 'feature/x' } }),
+    ).toBeNull();
+  });
+
+  it('cerrar sin mergear o actualizar no mueve nada', () => {
+    expect(destinoPorPR('closed', pr({ merged: false }))).toBeNull();
+    expect(destinoPorPR('synchronize', pr())).toBeNull();
+    expect(destinoPorPR(undefined, pr())).toBeNull();
   });
 });
 
