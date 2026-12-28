@@ -7,8 +7,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * editar un cliente o un colaborador falla sin la columna.
  * El `down` recrea las columnas vacías: las contraseñas no se recuperan.
  */
-export class DropPasswordColumns1735756500000 implements MigrationInterface {
-  name = 'DropPasswordColumns1735756500000';
+export class DropPasswordColumns1735756900000 implements MigrationInterface {
+  name = 'DropPasswordColumns1735756900000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`ALTER TABLE tracker.clients DROP COLUMN IF EXISTS password;`);
