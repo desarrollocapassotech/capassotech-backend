@@ -23,6 +23,10 @@ jest.mock('../ticketera/extras.service', () => ({
   ExtrasService: class {},
 }));
 
+jest.mock('../time-entries/time-entries.service', () => ({
+  TimeEntriesService: class {},
+}));
+
 function armar(proyectos: Set<string> | null = null) {
   const acceso = { proyectos, colaboradorId: 'c1' };
   const adjunto = (id: string, fileName: string, contentType: string) => ({
@@ -68,6 +72,7 @@ function armar(proyectos: Set<string> | null = null) {
     guardarCriterios: jest.fn(),
     bloquear: jest.fn(),
   };
+  const horas = { create: jest.fn() };
   const tablero = {
     columnas: jest
       .fn()
@@ -105,10 +110,11 @@ function armar(proyectos: Set<string> | null = null) {
     { find: jest.fn().mockResolvedValue([]) } as never,
     documentos as never,
     extras as never,
+    horas as never,
   );
   const condiciones = () =>
     qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0])).join(' | ');
-  return { svc, tablero, ticketera, documentos, extras, condiciones };
+  return { svc, tablero, ticketera, documentos, extras, horas, condiciones };
 }
 
 describe('MCP: filtros de buscar', () => {
@@ -283,5 +289,41 @@ describe('MCP: crear con etiquetas', () => {
     );
     expect(r.error).toBe(true);
     expect(r.texto).toContain('BMK-9');
+  });
+});
+
+describe('MCP: horas propias', () => {
+  const pedido = { tarea: 'BMK-1', horas: 2, tipoHora: 'feature' };
+
+  it('no carga nada sin confirmar', async () => {
+    const { svc, horas } = armar();
+    const r = await svc.horas(pedido, autor);
+    expect(r).toContain('Todavía no se cargó nada');
+    expect(horas.create).not.toHaveBeenCalled();
+  });
+
+  it('carga a nombre propio y sin privilegios', async () => {
+    const { svc, horas } = armar();
+    await svc.horas(
+      { ...pedido, fecha: '2026-03-02', confirmar: true, colaboradorId: 'c2' },
+      autor,
+    );
+    expect(horas.create).toHaveBeenCalledWith(
+      expect.objectContaining({ colaboradorId: 'c1', date: '2026-03-02' }),
+      { uid: 'u1', roles: [] },
+    );
+  });
+
+  it('rechaza horas, tipo o fecha que no sirven', async () => {
+    const { svc } = armar();
+    await expect(svc.horas({ ...pedido, horas: 30 }, autor)).rejects.toThrow(
+      'entre 0 y 24',
+    );
+    await expect(
+      svc.horas({ ...pedido, tipoHora: 'otra' }, autor),
+    ).rejects.toThrow('tipoHora');
+    await expect(
+      svc.horas({ ...pedido, fecha: '2026-02-30' }, autor),
+    ).rejects.toThrow('AAAA-MM-DD');
   });
 });
