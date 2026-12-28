@@ -79,8 +79,7 @@ export class AuthService {
 
   // Igual que el comportamiento previo: solo disponible para colaboradores, y no pide
   // la contraseña actual (queda documentado como deuda de UX/seguridad para otra tarea).
-  // Desde la migración de colaboradores a Neon, la fuente del espejo de password pasó
-  // de Firestore a tracker.collaborators.
+  // La contraseña vive solo en Firebase: no se guarda en la base.
   async changePassword(uid: string, newPassword: string): Promise<void> {
     const collaborator = await this.collaboratorRepository.findOneBy({ userId: uid });
     if (!collaborator) {
@@ -91,8 +90,6 @@ export class AuthService {
     }
 
     await this.setFirebaseUserPassword(uid, newPassword);
-    collaborator.password = newPassword;
-    await this.collaboratorRepository.save(collaborator);
   }
 
   async verifyIdToken(idToken: string): Promise<DecodedIdToken> {

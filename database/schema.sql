@@ -129,7 +129,6 @@ CREATE TABLE tracker.collaborators (
   name                   TEXT NOT NULL,
   personal_email         TEXT NULL,
   work_email             TEXT NULL,
-  password               TEXT NULL,              -- legacy, ver nota abajo
   hourly_rate            NUMERIC(12,2) NOT NULL,
   currency               tracker.billing_currency NOT NULL DEFAULT 'USD',
   exchange_rate          NUMERIC(12,4) NULL,
@@ -154,9 +153,6 @@ CREATE TABLE tracker.collaborators (
 -- Firebase Auth exige email único al crear la cuenta; se replica esa regla.
 CREATE UNIQUE INDEX collaborators_work_email_key ON tracker.collaborators (work_email) WHERE work_email IS NOT NULL;
 
-COMMENT ON COLUMN tracker.collaborators.password IS
-  'Legacy: se guarda en texto plano igual que hoy en Firestore. Deuda técnica a resolver en una tarea de seguridad aparte; no usar para nuevos flujos de auth.';
-
 -- ============================================================
 -- clients  <-  Firestore /clients
 -- ============================================================
@@ -174,7 +170,6 @@ CREATE TABLE tracker.clients (
   razon_social          TEXT NULL,
   cuit                  TEXT NULL,
   iva_condition         TEXT NULL,                -- texto libre, ej: "Responsable Inscripto"
-  password              TEXT NULL,                -- legacy, ver nota abajo
   billing_currency      tracker.billing_currency NOT NULL DEFAULT 'USD',
   billable_config       JSONB NOT NULL DEFAULT '{
     "baseFactorStrategy": "rate_ratio",
@@ -193,9 +188,6 @@ CREATE TABLE tracker.clients (
 
 COMMENT ON COLUMN tracker.clients.billable_config IS
   'BillableHoursCalculationConfig completo (incluye collaboratorOverrides como mapa colaboradorId->horas) igual que en Firestore, para no perder flexibilidad de la regla de negocio.';
-COMMENT ON COLUMN tracker.clients.password IS
-  'Legacy: se guarda en texto plano igual que hoy en Firestore. Deuda técnica a resolver en una tarea de seguridad aparte; no usar para nuevos flujos de auth.';
-
 -- ============================================================
 -- projects  <-  Firestore /projects
 -- ============================================================
