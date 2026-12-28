@@ -137,6 +137,7 @@ export class TableroController {
       body?.moverA,
       (projectId) => this.ticketera.puedeVer(a, projectId),
       (projectId) => this.ticketera.puedeCompletarSprint(a, projectId),
+      a.nombre,
     );
   }
 
