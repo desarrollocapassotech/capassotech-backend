@@ -74,6 +74,7 @@ import {
   type DatosAviso,
 } from './ticketera.templates';
 import { TableroService } from './tablero.service';
+import { ActividadService } from './actividad.service';
 import { GithubService } from '../github/github.service';
 import type { DestinoPorPR } from '../github/github';
 import { DocumentosService } from '../documentos/documentos.service';
@@ -280,6 +281,7 @@ export class TicketeraService {
     private readonly tablero: TableroService,
     private readonly github: GithubService,
     private readonly documentosSvc: DocumentosService,
+    private readonly actividad: ActividadService,
   ) {}
 
   onModuleInit() {
@@ -302,12 +304,14 @@ export class TicketeraService {
           }) === 0,
     );
     if (!col || col.id === t.columnId) return;
+    const foto = { ...t };
     const antes = t.status;
     t.columnId = col.id;
     t.status = col.categoria;
     t.position = await this.tablero.finDeColumna(col.id);
     t.updatedByName = 'GitHub';
     await this.tickets.save(t);
+    await this.actividad.cambios(t.id, foto, t, 'GitHub');
     if (t.status !== antes) {
       const github = { nombre: 'GitHub', colaboradorId: null } as Acceso;
       this.avisar(() => this.avisarCambioDeEstado(t, antes, github));
@@ -440,6 +444,7 @@ export class TicketeraService {
     t.createdByName = a.nombre;
     t.updatedByName = null;
     await this.insertarConCodigo(t);
+    await this.actividad.creada(t.id, a.nombre);
     const guardado = await this.cargar(t.id, a);
     if (guardado.assigneeId && guardado.assigneeId !== a.colaboradorId) {
       this.avisar(() => this.avisarAsignacion(guardado, a));
@@ -587,6 +592,7 @@ export class TicketeraService {
     if (cambio) t.updatedByName = a.nombre;
     await this.tickets.save(t);
     const guardado = await this.cargar(id, a);
+    await this.actividad.cambios(t.id, antes, guardado, a.nombre);
 
     if (
       guardado.assigneeId &&

@@ -82,6 +82,15 @@ export * from './vacation.entity';
 export * from './deliverable-reminder.entity';
 export * from './ticket-state.entity';
 
+import {
+  TicketActivityEntity,
+  TicketDependencyEntity,
+  TicketLabelEntity,
+  TicketCriteriaEntity,
+} from './ticket-extras.entity';
+
+export * from './ticket-extras.entity';
+
 export const entities = [
   AppUserEntity,
   BirthdayReminderEntity,
@@ -129,4 +138,8 @@ export const entities = [
   DeliverableReminderEntity,
   McpClientEntity,
   McpConnectionEntity,
+  TicketActivityEntity,
+  TicketDependencyEntity,
+  TicketLabelEntity,
+  TicketCriteriaEntity,
 ];

@@ -16,7 +16,7 @@ Si varias personas comparten una cuenta de Claude, solo Claude Code (la conexió
 
 `proyectos`, `buscar` (filtra también por responsable, prioridad, vencidas y sprint), `ver`, `tablero`
 (columnas, sprints y personas asignables), `sprint` (crear, iniciar, completar), `leer` (documentos y adjuntos de texto o imagen), `documento`
-(crear y vincular, vincular, quitar), `crear` (una o varias; épica > historias > subtareas en una llamada con
+(crear y vincular, vincular, quitar), `actividad` (qué cambió en un período), `crear` (una o varias; épica > historias > subtareas en una llamada con
 `ref`/`padreRef`) y `actualizar` (campos, estado y/o comentario). Respuestas en texto corto para
 gastar pocos tokens. Código en `src/mcp`.
 

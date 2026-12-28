@@ -15,6 +15,7 @@ import {
 } from '../database/entities';
 import { TableroService, type Sprint } from '../ticketera/tablero.service';
 import { DocumentosService } from '../documentos/documentos.service';
+import { ExtrasService } from '../ticketera/extras.service';
 import {
   ESTADOS,
   NOMBRE_ESTADO,
@@ -73,6 +74,19 @@ const camposTarea = {
   },
 };
 
+const camposExtra = {
+  etiquetas: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'reemplaza las que tenga (front, api, worker)',
+  },
+  criterios: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'criterios de aceptación; reemplaza la lista',
+  },
+};
+
 /**
  * Las herramientas del MCP. Pocas, con descripciones y respuestas cortas para gastar pocos tokens:
  * listas de una línea por tarea y el detalle completo solo al pedir una tarea.
@@ -108,6 +122,7 @@ export const HERRAMIENTAS = [
           description: 'nombre, "yo" o "" para las sin asignar',
         },
         prioridad: { type: 'string', enum: ENUM_PRIORIDAD },
+        etiqueta: { type: 'string' },
         vencidas: {
           type: 'boolean',
           description: 'con fecha pasada y sin terminar',
@@ -189,6 +204,21 @@ export const HERRAMIENTAS = [
     },
   },
   {
+    name: 'actividad',
+    description:
+      'Qué cambió en las tareas de un proyecto (estado, responsable, sprint). Por defecto, los últimos 7 días.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+        desde: { type: 'string', description: 'AAAA-MM-DD' },
+        hasta: { type: 'string', description: 'AAAA-MM-DD' },
+      },
+      required: ['proyecto'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'crear',
     description:
       'Crea una o varias tareas en un proyecto. Para armar épica > historias > subtareas en una llamada, poné ref a cada una y padreRef en las hijas. padre = código de una tarea existente.',
@@ -204,6 +234,7 @@ export const HERRAMIENTAS = [
             type: 'object',
             properties: {
               ...camposTarea,
+              ...camposExtra,
               padre: { type: 'string' },
               ref: { type: 'string' },
               padreRef: { type: 'string' },
@@ -226,6 +257,19 @@ export const HERRAMIENTAS = [
         comentario: { type: 'string', description: 'markdown' },
         ...camposTarea,
         padre: { type: 'string', description: 'código, "" para sacarla' },
+        ...camposExtra,
+        marcar: {
+          type: 'array',
+          items: { type: 'integer' },
+          description: 'números de criterios cumplidos (ver los muestra)',
+        },
+        desmarcar: { type: 'array', items: { type: 'integer' } },
+        bloqueadaPor: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'códigos que la bloquean (se suman)',
+        },
+        desbloquear: { type: 'array', items: { type: 'string' } },
       },
       required: ['tarea'],
     },
@@ -283,6 +327,9 @@ const SINONIMOS_TIPO: Record<string, TipoTicket> = {
 };
 
 const texto = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+const numeros = (v: unknown) => (Array.isArray(v) ? v.map(Number) : []);
+const codigos = (v: unknown) =>
+  Array.isArray(v) ? v.map(texto).filter(Boolean) : [];
 
 @Injectable()
 export class McpTareasService {
@@ -298,6 +345,7 @@ export class McpTareasService {
     @InjectRepository(CollaboratorEntity)
     private readonly colaboradores: Repository<CollaboratorEntity>,
     private readonly documentos: DocumentosService,
+    private readonly extras: ExtrasService,
   ) {}
 
   /** Corre una herramienta. Los errores de permisos o validación vuelven como texto para Claude. */
@@ -339,6 +387,8 @@ export class McpTareasService {
           return await this.leer(args, autor);
         case 'documento':
           return { texto: await this.documento(args, autor) };
+        case 'actividad':
+          return { texto: await this.actividad(args, autor) };
         case 'tablero':
           return { texto: await this.verTablero(args, autor) };
         case 'sprint':
@@ -406,6 +456,84 @@ export class McpTareasService {
     throw new BadRequestException(
       `${parecidos.length > 1 ? 'Varios proyectos coinciden' : 'Proyecto no encontrado'}: ${v}. Opciones: ${opciones}`,
     );
+  }
+
+  // ---------- actividad ----------
+
+  async actividad(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const hasta = texto(args.hasta) || hoyArgentina();
+    const desde =
+      texto(args.desde) ||
+      hoyArgentina(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+    const lista = await this.extras.actividadDelProyecto(
+      p.id,
+      desde,
+      hasta,
+      autor,
+    );
+    if (lista.length === 0) return `Sin actividad del ${desde} al ${hasta}.`;
+    const lineas = lista.slice(0, 100).map((m) => {
+      const que =
+        m.campo === 'creada'
+          ? 'creada'
+          : `${m.campo}: ${m.antes} → ${m.despues}`;
+      return `${dia(m.fecha)} · ${m.codigo} · ${que} · ${m.quien} · ${m.titulo}`;
+    });
+    if (lista.length > 100)
+      lineas.push(`(${lista.length - 100} más: acotá las fechas)`);
+    return lineas.join('\n');
+  }
+
+  /** Etiquetas, criterios y dependencias pedidos al crear o actualizar. */
+  private async guardarExtras(
+    id: string,
+    args: Args,
+    autor: Autor,
+  ): Promise<boolean> {
+    let hubo = false;
+    if (args.etiquetas !== undefined) {
+      await this.extras.guardarEtiquetas(id, args.etiquetas, autor);
+      hubo = true;
+    }
+    const marcar = numeros(args.marcar);
+    const desmarcar = numeros(args.desmarcar);
+    if (args.criterios !== undefined || marcar.length || desmarcar.length) {
+      const actuales = (await this.extras.deLaTarea(id, autor)).criterios;
+      let lista = actuales;
+      if (args.criterios !== undefined) {
+        if (!Array.isArray(args.criterios))
+          throw new BadRequestException('criterios es una lista de textos.');
+        // Los que siguen iguales conservan si ya estaban cumplidos.
+        lista = args.criterios.map((c) => ({
+          texto: texto(c),
+          hecho: actuales.some((x) => x.texto === texto(c) && x.hecho),
+        }));
+      }
+      const fuera = [...marcar, ...desmarcar].find(
+        (n) => n < 1 || n > lista.length,
+      );
+      if (fuera !== undefined)
+        throw new BadRequestException(`No hay un criterio ${fuera}.`);
+      lista = lista.map((c, i) => ({
+        texto: c.texto,
+        hecho: desmarcar.includes(i + 1)
+          ? false
+          : marcar.includes(i + 1) || c.hecho,
+      }));
+      await this.extras.guardarCriterios(id, lista, autor);
+      hubo = true;
+    }
+    for (const codigo of codigos(args.bloqueadaPor)) {
+      await this.extras.bloquear(id, codigo, 'bloqueada_por', autor);
+      hubo = true;
+    }
+    for (const codigo of codigos(args.desbloquear)) {
+      await this.extras.desbloquear(id, codigo, autor);
+      hubo = true;
+    }
+    return hubo;
   }
 
   // ---------- documentos y adjuntos ----------
@@ -595,6 +723,7 @@ export class McpTareasService {
         : null,
       puedeVer,
       (id) => this.ticketera.puedeCompletarSprint(a, id),
+      a.nombre,
     );
     return `${r.sprint.nombre} completado: ${r.terminadas} terminadas, ${r.movidas} pasaron a ${destino || 'backlog'}.`;
   }
@@ -685,6 +814,12 @@ export class McpTareasService {
       qb.andWhere('t.priority = :prioridad', {
         prioridad: this.prioridad(args.prioridad),
       });
+    }
+    if (texto(args.etiqueta)) {
+      qb.andWhere(
+        't.id IN (SELECT l.ticket_id FROM tracker.project_ticket_labels l WHERE l.label = :etiqueta)',
+        { etiqueta: texto(args.etiqueta).toLowerCase() },
+      );
     }
     if (args.vencidas === true) {
       qb.andWhere("t.due_date < :hoy AND t.status <> 'hecho'", {
@@ -812,6 +947,26 @@ export class McpTareasService {
     out.push(datos.join(' · '));
     const descripcion = htmlATexto(d.descriptionHtml);
     if (descripcion) out.push('', 'Descripción:', descripcion);
+    const x = await this.extras.deLaTarea(t.id, autor);
+    if (x.etiquetas.length) out.push(`Etiquetas: ${x.etiquetas.join(', ')}`);
+    for (const [titulo, lista] of [
+      ['Bloqueada por', x.bloqueadaPor],
+      ['Bloquea a', x.bloquea],
+    ] as const) {
+      if (lista.length)
+        out.push(
+          `${titulo}: ${lista.map((r) => `${r.codigo}${r.terminada ? ' (hecha)' : ''}`).join(', ')}`,
+        );
+    }
+    if (x.criterios.length) {
+      out.push(
+        '',
+        'Criterios de aceptación:',
+        ...x.criterios.map(
+          (c, i) => `${i + 1}. [${c.hecho ? 'x' : ' '}] ${c.texto}`,
+        ),
+      );
+    }
     if (hijas.length) {
       out.push('', `Hijas (${hijas.length}):`, ...(await this.lineas(hijas)));
     }
@@ -948,6 +1103,8 @@ export class McpTareasService {
         const en =
           padreRef !== null ? ` (en ${creadas.get(padreRef)!.codigo})` : '';
         lineas.push(`${d.codigo} · ${NOMBRE_CORTO[d.type]} · ${d.title}${en}`);
+        // Después de anotarla: si esto falla, la respuesta igual dice que la tarea se creó.
+        await this.guardarExtras(d.id, items[i], autor);
       } catch (e) {
         if (!(e instanceof HttpException)) throw e;
         const hechas = lineas.length
@@ -1003,7 +1160,8 @@ export class McpTareasService {
     }
     const cambios = Object.keys(datos).length > 0;
     const comentario = markdownAHtml(args.comentario);
-    if (!cambios && !comentario)
+    const hayExtras = await this.guardarExtras(t.id, args, autor);
+    if (!cambios && !comentario && !hayExtras)
       throw new BadRequestException('No mandaste nada para cambiar.');
     let resumen = '';
     if (cambios) {
@@ -1016,7 +1174,7 @@ export class McpTareasService {
         ? `${resumen}\nComentario agregado.`
         : `${t.codigo}: comentario agregado.`;
     }
-    return resumen;
+    return resumen || `${t.codigo}: actualizada.`;
   }
 
   // ---------- Ayudas ----------

@@ -32,6 +32,7 @@ import {
   posicionValida,
   sumarDias,
 } from './ticketera';
+import { ActividadService } from './actividad.service';
 
 export interface Columna {
   id: string;
@@ -88,6 +89,7 @@ export class TableroService {
     private readonly tickets: Repository<ProjectTicketEntity>,
     @InjectRepository(ProjectEntity)
     private readonly proyectos: Repository<ProjectEntity>,
+    private readonly actividad: ActividadService,
   ) {}
 
   // ---------- Columnas ----------
@@ -395,6 +397,7 @@ export class TableroService {
     moverA: unknown,
     puedeVer: PuedeVer,
     puedeCompletar: PuedeVer,
+    quien = 'Alguien',
   ): Promise<{ sprint: Sprint; terminadas: number; movidas: number }> {
     const s = await this.cargarSprint(id, puedeVer);
     if (!puedeCompletar(s.projectId))
@@ -419,6 +422,7 @@ export class TableroService {
     }
     let terminadas = 0;
     let movidas = 0;
+    const cambiadas: ProjectTicketEntity[] = [];
     await this.tickets.manager.transaction(async (m) => {
       const repo = m.getRepository(ProjectTicketEntity);
       terminadas = await repo.countBy({ sprintId: s.id, status: 'hecho' });
@@ -427,6 +431,7 @@ export class TableroService {
         order: { rank: 'ASC' },
       });
       movidas = pendientes.length;
+      cambiadas.push(...pendientes);
       let lugar = await this.finDeLista(s.projectId, destino?.id ?? null, m);
       for (const t of pendientes) {
         await repo.update(
@@ -438,6 +443,14 @@ export class TableroService {
       s.completedAt = new Date();
       await m.getRepository(ProjectSprintEntity).save(s);
     });
+    for (const t of cambiadas) {
+      await this.actividad.cambios(
+        t.id,
+        t,
+        { ...t, sprintId: destino?.id ?? null },
+        quien,
+      );
+    }
     return { sprint: sprint(s), terminadas, movidas };
   }
 

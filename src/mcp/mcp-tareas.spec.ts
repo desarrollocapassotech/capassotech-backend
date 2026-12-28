@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { McpTareasService } from './mcp-tareas.service';
 import { hoyArgentina } from './mcp';
 
@@ -16,6 +17,10 @@ const autor = { uid: 'u1', email: 'a@b.com' };
 
 jest.mock('../documentos/documentos.service', () => ({
   DocumentosService: class {},
+}));
+
+jest.mock('../ticketera/extras.service', () => ({
+  ExtrasService: class {},
 }));
 
 function armar(proyectos: Set<string> | null = null) {
@@ -53,6 +58,16 @@ function armar(proyectos: Set<string> | null = null) {
     }),
     crear: jest.fn().mockResolvedValue({ id: 'd9', title: 'Notas' }),
   };
+  const extras = {
+    deLaTarea: jest.fn().mockResolvedValue({
+      criterios: [
+        { texto: 'uno', hecho: true },
+        { texto: 'dos', hecho: false },
+      ],
+    }),
+    guardarCriterios: jest.fn(),
+    bloquear: jest.fn(),
+  };
   const tablero = {
     columnas: jest
       .fn()
@@ -89,10 +104,11 @@ function armar(proyectos: Set<string> | null = null) {
     } as never,
     { find: jest.fn().mockResolvedValue([]) } as never,
     documentos as never,
+    extras as never,
   );
   const condiciones = () =>
     qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0])).join(' | ');
-  return { svc, tablero, ticketera, documentos, condiciones };
+  return { svc, tablero, ticketera, documentos, extras, condiciones };
 }
 
 describe('MCP: filtros de buscar', () => {
@@ -149,6 +165,7 @@ describe('MCP: tablero y sprints', () => {
       's3',
       expect.any(Function),
       expect.any(Function),
+      undefined,
     );
     expect(r).toContain('2 terminadas, 1 pasaron a Sprint 3');
   });
@@ -207,5 +224,64 @@ describe('MCP: documentos y adjuntos', () => {
       { documentId: 'd9' },
       autor,
     );
+  });
+});
+
+describe('MCP: criterios y dependencias', () => {
+  it('marca un criterio sin perder los ya cumplidos', async () => {
+    const { svc, extras } = armar();
+    const r = await svc.actualizar({ tarea: 'BMK-1', marcar: [2] }, autor);
+    expect(extras.guardarCriterios).toHaveBeenCalledWith(
+      't1',
+      [
+        { texto: 'uno', hecho: true },
+        { texto: 'dos', hecho: true },
+      ],
+      autor,
+    );
+    expect(r).toBe('BMK-1: actualizada.');
+  });
+
+  it('rechaza un número de criterio que no existe', async () => {
+    const { svc } = armar();
+    await expect(
+      svc.actualizar({ tarea: 'BMK-1', marcar: [5] }, autor),
+    ).rejects.toThrow('No hay un criterio 5');
+  });
+
+  it('suma dependencias', async () => {
+    const { svc, extras } = armar();
+    await svc.actualizar({ tarea: 'BMK-1', bloqueadaPor: ['BMK-2'] }, autor);
+    expect(extras.bloquear).toHaveBeenCalledWith(
+      't1',
+      'BMK-2',
+      'bloqueada_por',
+      autor,
+    );
+  });
+});
+
+describe('MCP: crear con etiquetas', () => {
+  it('si fallan las etiquetas, avisa que la tarea ya se creó', async () => {
+    const { svc, ticketera, extras } = armar();
+    Object.assign(ticketera, {
+      crear: jest.fn().mockResolvedValue({
+        id: 't9',
+        codigo: 'BMK-9',
+        type: 'desarrollo',
+        title: 'Nueva',
+      }),
+    });
+    Object.assign(extras, {
+      guardarEtiquetas: jest
+        .fn()
+        .mockRejectedValue(new BadRequestException('falta la migración')),
+    });
+    const r = await svc.crear(
+      { proyecto: 'BMK', tareas: [{ titulo: 'Nueva', etiquetas: ['api'] }] },
+      autor,
+    );
+    expect(r.error).toBe(true);
+    expect(r.texto).toContain('BMK-9');
   });
 });
