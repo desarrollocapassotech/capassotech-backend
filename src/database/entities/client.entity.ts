@@ -82,11 +82,6 @@ export class ClientEntity {
   @Column({ name: 'iva_condition', type: 'text', nullable: true })
   ivaCondition: string | null;
 
-  // Legacy: texto plano igual que hoy en Firestore. Ver nota en database/README.md.
-  // select: false para que ninguna lectura la traiga y no pueda salir por la API.
-  @Column({ type: 'text', nullable: true, select: false })
-  password: string | null;
-
   @Column({
     name: 'billing_currency',
     type: 'enum',

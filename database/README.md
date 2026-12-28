@@ -57,7 +57,6 @@ Espejo de Firestore `/colaboradores`.
 | user_id | text FK → app_users | opcional (`Colaborador.uid`) |
 | name | text NOT NULL | |
 | personal_email / work_email | text | opcionales |
-| password | text | **legacy, texto plano**, igual que hoy (deuda técnica, ver sección abajo) |
 | hourly_rate | numeric(12,2) NOT NULL | |
 | currency | billing_currency NOT NULL | default `USD` |
 | exchange_rate | numeric(12,4) | opcional |
@@ -82,7 +81,6 @@ Espejo de Firestore `/clients`.
 | name | text NOT NULL | |
 | email, phone, address, city, province, postal_code, floor | text | opcionales |
 | razon_social, cuit, iva_condition | text | opcionales, `iva_condition` es texto libre |
-| password | text | **legacy, texto plano**, igual que hoy |
 | billing_currency | billing_currency NOT NULL | default `USD` |
 | billable_config | jsonb NOT NULL | `BillableHoursCalculationConfig` completo, incluye `collaboratorOverrides` |
 | profile_image_url | text | opcional |
@@ -162,9 +160,9 @@ app_users 1───1 clients       (user_id, opcional)
 1. **Borrado de colaboradores/proyectos con horas cargadas**: se bloquea (`ON DELETE
    RESTRICT`) en vez de permitir el borrado como hace hoy Firestore. Para dar de baja
    un colaborador o proyecto hay que usar el flag `active = false`, que ya existe.
-2. **Campo `password`**: se mantiene igual (texto plano) en `collaborators` y `clients`
-   para no cambiar comportamiento ahora. Queda marcado como deuda técnica de seguridad
-   a resolver en una tarea aparte (no se migran credenciales reales sin ese trabajo).
+2. **Contraseñas**: viven solo en Firebase. `collaborators` y `clients` tenían una copia
+   en texto plano (`password`); se dejó de guardar y la migración `DropPasswordColumns`
+   borra las columnas (se corre después de desplegar ese código).
 3. **Enums vs texto libre**: se usaron enums de Postgres solo donde el código ya trataba
    el campo como un conjunto cerrado de valores (`roles`, `billingCurrency`,
    `taskBillingType`, `project.billingType`, `baseFactorStrategy`). Campos como

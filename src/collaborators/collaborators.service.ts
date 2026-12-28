@@ -255,7 +255,6 @@ export class CollaboratorsService {
       name: dto.name,
       personalEmail: dto.personalEmail ?? null,
       workEmail: dto.workEmail ?? null,
-      password: dto.password ?? null,
       hourlyRate: String(dto.hourlyRate),
       currency: this.normalizeCurrency(dto.currency),
       exchangeRate: dto.exchangeRate != null ? String(dto.exchangeRate) : null,
@@ -312,7 +311,6 @@ export class CollaboratorsService {
               throw new BadRequestException('Este colaborador todavía no tiene una cuenta de acceso creada.');
             }
             await this.authService.setFirebaseUserPassword(existing.userId, dto.password);
-            existing.password = dto.password;
           }
           break;
         case 'roles':

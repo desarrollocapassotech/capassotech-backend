@@ -205,7 +205,6 @@ export class ClientsService {
       razonSocial: dto.razonSocial ?? null,
       cuit: dto.cuit ?? null,
       ivaCondition: dto.ivaCondition ?? null,
-      password: dto.password ?? null,
       billingCurrency: this.normalizeCurrency(dto.billingCurrency),
       profileImageUrl: dto.profileImageUrl ?? null,
       billingAccounts: this.normalizeBillingAccounts(dto.billingAccounts),
@@ -243,7 +242,6 @@ export class ClientsService {
               throw new BadRequestException('Este cliente todavía no tiene una cuenta de acceso creada.');
             }
             await this.authService.setFirebaseUserPassword(existing.userId, dto.password);
-            existing.password = dto.password;
           }
           break;
         case 'analistaFuncionalIds':
