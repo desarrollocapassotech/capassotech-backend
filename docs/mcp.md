@@ -14,7 +14,8 @@ Si varias personas comparten una cuenta de Claude, solo Claude Code (la conexió
 
 ## Herramientas
 
-`proyectos`, `buscar`, `ver`, `crear` (una o varias; épica > historias > subtareas en una llamada con
+`proyectos`, `buscar` (filtra también por responsable, prioridad, vencidas y sprint), `ver`, `tablero`
+(columnas, sprints y personas asignables), `sprint` (crear, iniciar, completar), `crear` (una o varias; épica > historias > subtareas en una llamada con
 `ref`/`padreRef`) y `actualizar` (campos, estado y/o comentario). Respuestas en texto corto para
 gastar pocos tokens. Código en `src/mcp`.
 

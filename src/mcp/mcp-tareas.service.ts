@@ -13,7 +13,7 @@ import {
   ProjectTicketEntity,
   type TipoTicket,
 } from '../database/entities';
-import { TableroService } from '../ticketera/tablero.service';
+import { TableroService, type Sprint } from '../ticketera/tablero.service';
 import {
   ESTADOS,
   NOMBRE_ESTADO,
@@ -30,6 +30,7 @@ import {
 import {
   dia,
   htmlATexto,
+  hoyArgentina,
   markdownAHtml,
   normalizar,
   referenciaDeTarea,
@@ -59,6 +60,10 @@ const camposTarea = {
   },
   estimadas: { type: 'number', description: 'horas' },
   vence: { type: 'string', description: 'AAAA-MM-DD' },
+  sprint: {
+    type: 'string',
+    description: 'nombre, "activo" o "" para el backlog',
+  },
 };
 
 /**
@@ -79,7 +84,10 @@ export const HERRAMIENTAS = [
     inputSchema: {
       type: 'object',
       properties: {
-        texto: { type: 'string', description: 'en título o código' },
+        texto: {
+          type: 'string',
+          description: 'en título, código o descripción',
+        },
         proyecto: { type: 'string', description: 'clave (GYM) o nombre' },
         estado: {
           type: 'string',
@@ -88,6 +96,20 @@ export const HERRAMIENTAS = [
         },
         tipo: { type: 'string', enum: ENUM_TIPO },
         mias: { type: 'boolean', description: 'asignadas a mí' },
+        responsable: {
+          type: 'string',
+          description: 'nombre, "yo" o "" para las sin asignar',
+        },
+        prioridad: { type: 'string', enum: ENUM_PRIORIDAD },
+        vencidas: {
+          type: 'boolean',
+          description: 'con fecha pasada y sin terminar',
+        },
+        sprint: {
+          type: 'string',
+          description:
+            '"activo", "backlog" o nombre (un nombre necesita proyecto)',
+        },
         padre: {
           type: 'string',
           description: 'código de épica o historia: sus hijas',
@@ -106,6 +128,19 @@ export const HERRAMIENTAS = [
       type: 'object',
       properties: { tarea: { type: 'string' } },
       required: ['tarea'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'tablero',
+    description:
+      'De un proyecto: columnas, sprints abiertos y personas a las que se puede asignar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+      },
+      required: ['proyecto'],
     },
     annotations: { readOnlyHint: true },
   },
@@ -149,6 +184,32 @@ export const HERRAMIENTAS = [
         padre: { type: 'string', description: 'código, "" para sacarla' },
       },
       required: ['tarea'],
+    },
+  },
+  {
+    name: 'sprint',
+    description:
+      'Crea, inicia o completa un sprint de un proyecto. Las tareas se meten o sacan con actualizar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proyecto: { type: 'string', description: 'clave o nombre' },
+        accion: { type: 'string', enum: ['crear', 'iniciar', 'completar'] },
+        sprint: {
+          type: 'string',
+          description: 'nombre del sprint a iniciar o completar',
+        },
+        nombre: { type: 'string' },
+        objetivo: { type: 'string' },
+        inicio: { type: 'string', description: 'AAAA-MM-DD' },
+        fin: { type: 'string', description: 'AAAA-MM-DD' },
+        moverA: {
+          type: 'string',
+          description:
+            'al completar: sprint que recibe lo pendiente (defecto, backlog)',
+        },
+      },
+      required: ['proyecto', 'accion'],
     },
   },
 ];
@@ -229,6 +290,10 @@ export class McpTareasService {
           return { texto: await this.buscar(args, autor) };
         case 'ver':
           return { texto: await this.ver(args, autor) };
+        case 'tablero':
+          return { texto: await this.verTablero(args, autor) };
+        case 'sprint':
+          return { texto: await this.sprint(args, autor) };
         case 'crear':
           return await this.crear(args, autor);
         case 'actualizar':
@@ -294,6 +359,100 @@ export class McpTareasService {
     );
   }
 
+  // ---------- tablero y sprints ----------
+
+  async verTablero(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const [columnas, sprints, personas] = await Promise.all([
+      this.columnas(p.id, a),
+      this.sprints(p.id, a),
+      this.ticketera.asignables(p.id, autor),
+    ]);
+    const abiertos = sprints.filter((s) => s.estado !== 'cerrado');
+    const delProyecto = personas.filter((x) => x.enProyecto);
+    const otros = personas.filter((x) => !x.enProyecto);
+    const out = [
+      `${p.name}${p.ticketKey ? ` (${p.ticketKey})` : ''}`,
+      `Columnas: ${columnas.map((c) => `${c.nombre} [${c.categoria}]`).join(', ')}`,
+      abiertos.length ? 'Sprints:' : 'Sprints: ninguno abierto',
+      ...abiertos.map((s) => this.lineaSprint(s)),
+      `Del proyecto: ${delProyecto.map((x) => x.nombre).join(', ') || 'nadie'}`,
+    ];
+    if (otros.length)
+      out.push(`Otras personas: ${otros.map((x) => x.nombre).join(', ')}`);
+    return out.join('\n');
+  }
+
+  async sprint(args: Args, autor: Autor): Promise<string> {
+    const a = await this.ticketera.acceso(autor);
+    const p = await this.proyecto(args.proyecto, a);
+    const puedeVer = (id: string) => this.ticketera.puedeVer(a, id);
+    const datos = {
+      nombre: args.nombre,
+      objetivo: args.objetivo,
+      inicio: args.inicio,
+      fin: args.fin,
+    };
+    const accion = texto(args.accion);
+    if (accion === 'crear') {
+      const s = await this.tablero.crearSprint(p.id, datos, puedeVer);
+      return `Sprint creado\n${this.lineaSprint(s)}`;
+    }
+    if (accion !== 'iniciar' && accion !== 'completar')
+      throw new BadRequestException('Acción: crear, iniciar o completar.');
+    const sprints = await this.sprints(p.id, a);
+    if (accion === 'iniciar') {
+      const elegido = this.elegirSprint(sprints, args.sprint);
+      const s = await this.tablero.iniciarSprint(elegido.id, datos, puedeVer);
+      return `Sprint iniciado\n${this.lineaSprint(s)}`;
+    }
+    const elegido = this.elegirSprint(sprints, args.sprint || 'activo');
+    const destino = texto(args.moverA);
+    const r = await this.tablero.completarSprint(
+      elegido.id,
+      destino && normalizar(destino) !== 'backlog'
+        ? this.elegirSprint(sprints, destino).id
+        : null,
+      puedeVer,
+      (id) => this.ticketera.puedeCompletarSprint(a, id),
+    );
+    return `${r.sprint.nombre} completado: ${r.terminadas} terminadas, ${r.movidas} pasaron a ${destino || 'backlog'}.`;
+  }
+
+  private sprints(projectId: string, a: Acceso): Promise<Sprint[]> {
+    return this.tablero.sprints(projectId, (id) =>
+      this.ticketera.puedeVer(a, id),
+    );
+  }
+
+  private lineaSprint(s: Sprint): string {
+    const fechas =
+      s.inicio || s.fin ? ` · ${s.inicio ?? '?'} a ${s.fin ?? '?'}` : '';
+    const objetivo = s.objetivo ? ` · ${s.objetivo}` : '';
+    return `- ${s.nombre} (${s.estado})${fechas}${objetivo}`;
+  }
+
+  /** El sprint abierto que se pidió: "activo", el nombre o una parte que no se repita. */
+  private elegirSprint(lista: Sprint[], valor: unknown): Sprint {
+    const n = normalizar(texto(valor));
+    const abiertos = lista.filter((s) => s.estado !== 'cerrado');
+    let elegidos: Sprint[] = [];
+    if (n === 'activo') {
+      elegidos = abiertos.filter((s) => s.estado === 'activo');
+    } else if (n) {
+      const exactos = lista.filter((s) => normalizar(s.nombre) === n);
+      elegidos = exactos.length
+        ? exactos
+        : abiertos.filter((s) => normalizar(s.nombre).includes(n));
+    }
+    if (elegidos.length === 1) return elegidos[0];
+    const opciones = abiertos.map((s) => s.nombre).join(', ') || 'ninguno';
+    throw new BadRequestException(
+      `${n ? `No hay un único sprint "${texto(valor)}"` : 'Falta el sprint'}. Abiertos: ${opciones}.`,
+    );
+  }
+
   // ---------- buscar ----------
 
   async buscar(args: Args, autor: Autor): Promise<string> {
@@ -338,6 +497,39 @@ export class McpTareasService {
       if (!a.colaboradorId) return 'Sin resultados.';
       qb.andWhere('t.assignee_id = :yo', { yo: a.colaboradorId });
     }
+    if (typeof args.responsable === 'string') {
+      const id = await this.responsable(args.responsable, a);
+      if (id) qb.andWhere('t.assignee_id = :resp', { resp: id });
+      else qb.andWhere('t.assignee_id IS NULL');
+    }
+    if (texto(args.prioridad)) {
+      qb.andWhere('t.priority = :prioridad', {
+        prioridad: this.prioridad(args.prioridad),
+      });
+    }
+    if (args.vencidas === true) {
+      qb.andWhere("t.due_date < :hoy AND t.status <> 'hecho'", {
+        hoy: hoyArgentina(),
+      });
+    }
+    const enSprint = normalizar(texto(args.sprint));
+    if (enSprint === 'backlog') {
+      qb.andWhere('t.sprint_id IS NULL');
+    } else if (enSprint && projectId) {
+      const s = this.elegirSprint(
+        await this.sprints(projectId, a),
+        args.sprint,
+      );
+      qb.andWhere('t.sprint_id = :sprint', { sprint: s.id });
+    } else if (enSprint === 'activo') {
+      qb.andWhere(
+        "t.sprint_id IN (SELECT s.id FROM tracker.project_sprints s WHERE s.state = 'activo')",
+      );
+    } else if (enSprint) {
+      throw new BadRequestException(
+        'Para buscar por el nombre de un sprint, indicá el proyecto.',
+      );
+    }
     if (texto(args.padre)) {
       const padre = await this.tarea(args.padre, a);
       qb.andWhere('t.parent_id = :padre', { padre: padre.id });
@@ -345,7 +537,10 @@ export class McpTareasService {
     const q = texto(args.texto);
     if (q) {
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      qb.andWhere('(t.title ILIKE :q OR t.codigo ILIKE :q)', { q: like });
+      qb.andWhere(
+        "(t.title ILIKE :q OR t.codigo ILIKE :q OR regexp_replace(t.description_html, '<[^>]+>', ' ', 'g') ILIKE :q)",
+        { q: like },
+      );
     }
     const filas = await qb
       .orderBy('t.updated_at', 'DESC')
@@ -425,10 +620,14 @@ export class McpTareasService {
     }
     for (const x of cadena)
       out.push(`${NOMBRE_CORTO[x.type]}: ${x.codigo} ${x.title}`);
+    const sprint = d.sprintId
+      ? (await this.sprints(t.projectId, a)).find((s) => s.id === d.sprintId)
+      : undefined;
     const datos = [
       `Responsable: ${d.assigneeName ?? 'sin asignar'}`,
       `Creó: ${d.createdByName}`,
       d.dueDate ? `Vence: ${d.dueDate}` : '',
+      sprint ? `Sprint: ${sprint.nombre}` : '',
       d.estimatedHours != null ? `Estimadas: ${d.estimatedHours} h` : '',
     ].filter(Boolean);
     out.push(datos.join(' · '));
@@ -513,6 +712,9 @@ export class McpTareasService {
     const columnas = items.some((it) => texto(it.estado))
       ? await this.columnas(p.id, a)
       : [];
+    const sprints = items.some((it) => texto(it.sprint))
+      ? await this.sprints(p.id, a)
+      : [];
     const preparados: Array<{ datos: DatosTicket; padreRef: number | null }> =
       [];
     for (const [i, it] of items.entries()) {
@@ -533,7 +735,7 @@ export class McpTareasService {
         title: titulo,
         type: tipo,
         descriptionHtml: markdownAHtml(it.descripcion),
-        ...(await this.campos(it, a, columnas)),
+        ...(await this.campos(it, a, columnas, sprints)),
       };
       const padreRef = texto(it.padreRef);
       if (padreRef && !refs.has(padreRef)) {
@@ -607,7 +809,10 @@ export class McpTareasService {
     const columnas = texto(args.estado)
       ? await this.columnas(t.projectId, a)
       : [];
-    const datos: DatosTicket = await this.campos(args, a, columnas);
+    const sprints = texto(args.sprint)
+      ? await this.sprints(t.projectId, a)
+      : [];
+    const datos: DatosTicket = await this.campos(args, a, columnas, sprints);
     if (args.titulo !== undefined) datos.title = texto(args.titulo);
     if (args.descripcion !== undefined)
       datos.descriptionHtml = markdownAHtml(args.descripcion);
@@ -642,18 +847,16 @@ export class McpTareasService {
     it: Args,
     a: Acceso,
     columnas: Array<{ id: string; nombre: string }>,
+    sprints: Sprint[],
   ): Promise<DatosTicket> {
     const d: DatosTicket = {};
     if (it.responsable !== undefined)
       d.assigneeId = await this.responsable(it.responsable, a);
-    if (texto(it.prioridad)) {
-      const p = normalizar(texto(it.prioridad));
-      if (!ENUM_PRIORIDAD.includes(p)) {
-        throw new BadRequestException(
-          `Prioridad: ${ENUM_PRIORIDAD.join(', ')}.`,
-        );
-      }
-      d.priority = p;
+    if (texto(it.prioridad)) d.priority = this.prioridad(it.prioridad);
+    if (it.sprint !== undefined) {
+      const s = normalizar(texto(it.sprint));
+      d.sprintId =
+        !s || s === 'backlog' ? null : this.elegirSprint(sprints, it.sprint).id;
     }
     if (it.estimadas !== undefined) d.estimatedHours = it.estimadas;
     if (it.vence !== undefined) d.dueDate = texto(it.vence) || null;
@@ -681,6 +884,14 @@ export class McpTareasService {
       ) ??
       null
     );
+  }
+
+  private prioridad(valor: unknown): string {
+    const p = normalizar(texto(valor));
+    if (!ENUM_PRIORIDAD.includes(p)) {
+      throw new BadRequestException(`Prioridad: ${ENUM_PRIORIDAD.join(', ')}.`);
+    }
+    return p;
   }
 
   private tipo(valor: unknown): TipoTicket {

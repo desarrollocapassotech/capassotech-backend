@@ -326,3 +326,9 @@ export function htmlATexto(
 /** Fecha corta (AAAA-MM-DD) para las respuestas. */
 export const dia = (d: Date | string | null | undefined) =>
   d ? new Date(d).toISOString().slice(0, 10) : '';
+
+/** La fecha de hoy (AAAA-MM-DD) en Argentina, para saber qué está vencido. */
+export const hoyArgentina = (ahora = new Date()) =>
+  ahora.toLocaleDateString('en-CA', {
+    timeZone: 'America/Argentina/Buenos_Aires',
+  });
