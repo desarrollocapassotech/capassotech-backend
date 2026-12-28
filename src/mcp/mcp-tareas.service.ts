@@ -1100,10 +1100,11 @@ export class McpTareasService {
       try {
         const d = await this.ticketera.crear(datos, autor);
         creadas.set(i, { id: d.id, codigo: d.codigo });
-        await this.guardarExtras(d.id, items[i], autor);
         const en =
           padreRef !== null ? ` (en ${creadas.get(padreRef)!.codigo})` : '';
         lineas.push(`${d.codigo} · ${NOMBRE_CORTO[d.type]} · ${d.title}${en}`);
+        // Después de anotarla: si esto falla, la respuesta igual dice que la tarea se creó.
+        await this.guardarExtras(d.id, items[i], autor);
       } catch (e) {
         if (!(e instanceof HttpException)) throw e;
         const hechas = lineas.length

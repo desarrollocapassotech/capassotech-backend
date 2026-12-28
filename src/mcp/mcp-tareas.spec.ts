@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { McpTareasService } from './mcp-tareas.service';
 import { hoyArgentina } from './mcp';
 
@@ -257,5 +258,30 @@ describe('MCP: criterios y dependencias', () => {
       'bloqueada_por',
       autor,
     );
+  });
+});
+
+describe('MCP: crear con etiquetas', () => {
+  it('si fallan las etiquetas, avisa que la tarea ya se creó', async () => {
+    const { svc, ticketera, extras } = armar();
+    Object.assign(ticketera, {
+      crear: jest.fn().mockResolvedValue({
+        id: 't9',
+        codigo: 'BMK-9',
+        type: 'desarrollo',
+        title: 'Nueva',
+      }),
+    });
+    Object.assign(extras, {
+      guardarEtiquetas: jest
+        .fn()
+        .mockRejectedValue(new BadRequestException('falta la migración')),
+    });
+    const r = await svc.crear(
+      { proyecto: 'BMK', tareas: [{ titulo: 'Nueva', etiquetas: ['api'] }] },
+      autor,
+    );
+    expect(r.error).toBe(true);
+    expect(r.texto).toContain('BMK-9');
   });
 });
