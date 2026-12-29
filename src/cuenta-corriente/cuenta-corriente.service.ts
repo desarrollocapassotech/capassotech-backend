@@ -289,6 +289,12 @@ export class CuentaCorrienteService {
   private generadoEl: string | null = null;
   /** La generación en curso: quien llega mientras corre espera esa misma, no arranca otra. */
   private generando: Promise<void> | null = null;
+  /** Sincronizaciones con el Facturador en curso, por cuenta: corren después de responder. */
+  private readonly sincronizandoCuenta = new Map<string, Promise<void>>();
+  /** Último arranque de esa sincronización por cuenta: no se repite antes de un minuto. */
+  private readonly sincronizacionIntentadaEn = new Map<string, number>();
+  /** Última generación de cargos y cuotas de una cuenta: si se vuelve a abrir enseguida, no se repite. */
+  private readonly cuentaGeneradaEn = new Map<string, number>();
 
   constructor(
     @InjectRepository(CcConfigEntity)
@@ -556,25 +562,21 @@ export class CuentaCorrienteService {
     const { side, id } = this.validarCuenta(sideRaw, idRaw);
     await this.asegurarExiste(side, id);
     const { mesInicio } = await this.obtenerConfig();
-    const advertencias = mesInicio
-      ? await this.generarCargos(side, id, mesInicio)
-      : [];
-    await this.generarCuotas({ side, ...this.dondeCuenta(side, id) });
+    const clave = `${side}:${id}`;
+    // Recalcular todos los meses cerrados es lo que más tarda: si la cuenta se generó hace menos de
+    // un minuto (por ejemplo, la pantalla que vuelve a pedirla al terminar de sincronizar), no se repite.
+    let advertencias: string[] = [];
+    if (toca(this.cuentaGeneradaEn.get(clave), Date.now(), 60_000)) {
+      advertencias = mesInicio
+        ? await this.generarCargos(side, id, mesInicio)
+        : [];
+      await this.generarCuotas({ side, ...this.dondeCuenta(side, id) });
+      this.cuentaGeneradaEn.set(clave, Date.now());
+    }
 
-    let movimientos = await this.movimientos.find({
+    const movimientos = await this.movimientos.find({
       where: this.dondeCuenta(side, id),
     });
-    if (administracion) {
-      await this.revisarComprobantes(movimientos, administracion.email);
-      if (await this.refrescarAnulaciones(movimientos, administracion.email)) {
-        movimientos = await this.movimientos.find({
-          where: this.dondeCuenta(side, id),
-        });
-      }
-      if (side === 'cliente') {
-        await this.cobrosAlFacturador(id, administracion.email);
-      }
-    }
     const ids = movimientos.map((m) => m.id);
     const imputaciones = ids.length
       ? await this.imputaciones.find({
@@ -582,6 +584,18 @@ export class CuentaCorrienteService {
           order: { createdAt: 'ASC' },
         })
       : [];
+    // Lo que hay que traer del Facturador (facturas hechas por fuera, anulaciones, cobros) ya no
+    // frena la pantalla: se responde con lo guardado y se sincroniza después. `sincronizando` le
+    // avisa a la pantalla que vuelva a pedir la cuenta en unos segundos para ver lo nuevo.
+    const sincronizando = administracion
+      ? this.sincronizarConFacturador(
+          side,
+          id,
+          movimientos,
+          imputaciones,
+          administracion.email,
+        )
+      : false;
     const vigentes = imputaciones.filter((i) => !i.reversedAt);
     const porId = new Map(movimientos.map((m) => [m.id, m]));
 
@@ -650,6 +664,7 @@ export class CuentaCorrienteService {
     return {
       mesInicio,
       advertencias,
+      sincronizando,
       tcHoy: { valor: tcHoy.rate, fijado: tcHoy.locked },
       saldos: Object.entries(finales).map(([moneda, saldo]) => ({
         moneda,
@@ -681,6 +696,56 @@ export class CuentaCorrienteService {
             b.creadoEn.getTime() - a.creadoEn.getTime(),
         ),
     };
+  }
+
+  /**
+   * Trae del Facturador lo de la cuenta que toca revisar (facturas hechas por fuera, anulaciones y,
+   * en clientes, los cobros), en segundo plano. Devuelve si hay una sincronización en curso. Solo
+   * arranca si algo toca (cada cosa se mira como mucho una vez por hora) y no más de una vez por
+   * minuto por cuenta, así un Facturador caído no deja a la pantalla preguntando sin parar.
+   */
+  private sincronizarConFacturador(
+    side: CcSide,
+    id: string,
+    movimientos: CcMovementEntity[],
+    imputaciones: CcImputationEntity[],
+    email?: string,
+  ): boolean {
+    const clave = `${side}:${id}`;
+    if (this.sincronizandoCuenta.has(clave)) return true;
+    const ahora = Date.now();
+    if (!toca(this.sincronizacionIntentadaEn.get(clave), ahora, 60_000)) {
+      return false;
+    }
+    const cargos = movimientos.filter(
+      (m) => m.side === 'cliente' && m.tipo === 'cargo',
+    );
+    const idsCargos = new Set(cargos.map((c) => c.id));
+    const vigentesDeCargos = imputaciones.filter(
+      (i) => !i.reversedAt && idsCargos.has(i.cargoId),
+    );
+    const hayQueMirar =
+      movimientos.some((m) => cargoParaRevisar(m, ahora)) ||
+      [
+        ...imputacionesParaRefrescar(vigentesDeCargos).map((i) => i.id),
+        ...cargosParaRefrescar(cargos).map((c) => c.id),
+      ].some((k) => toca(this.refrescadoEn.get(k), ahora)) ||
+      (side === 'cliente' && toca(this.cobrosRevisadosEn.get(id), ahora));
+    if (!hayQueMirar) return false;
+    this.sincronizacionIntentadaEn.set(clave, ahora);
+    const tarea = (async () => {
+      await this.revisarComprobantes(movimientos, email);
+      await this.refrescarAnulaciones(movimientos, email);
+      if (side === 'cliente') await this.cobrosAlFacturador(id, email);
+    })()
+      .catch((err: Error) =>
+        this.logger.warn(
+          `No se pudo sincronizar la cuenta ${clave} con el Facturador: ${err.message}`,
+        ),
+      )
+      .finally(() => this.sincronizandoCuenta.delete(clave));
+    this.sincronizandoCuenta.set(clave, tarea);
+    return true;
   }
 
   private presentarMovimiento(
@@ -776,42 +841,57 @@ export class CuentaCorrienteService {
     mesInicio: string,
   ): Promise<string[]> {
     const advertencias: string[] = [];
-    for (const mes of mesesCerrados(mesInicio, hoyArgentina())) {
-      try {
-        let calculados: CargoCalculado[];
-        if (side === 'cliente') {
-          const [r, entidad, reintegros] = await Promise.all([
-            this.facturacion.calcular(mes),
-            this.clientes.findOneByOrFail({ id }),
-            this.reintegrosDelMes(mes),
-          ]);
-          calculados = this.calcularCargosCliente(entidad, r, reintegros.get(id) ?? []);
-        } else {
-          const { desde, hasta } = rangoMes(mes);
-          const [colaborador, entradas, overrides] = await Promise.all([
-            this.colaboradores.findOneByOrFail({ id }),
-            this.horas.find({
-              where: { collaboratorId: id, date: Between(desde, hasta) },
-            }),
-            this.tarifas.findBy({ collaboratorId: id }),
-          ]);
-          calculados = this.calcularCargosColaborador(
-            colaborador,
-            entradas,
-            overrides,
-          );
-        }
-        await this.aplicarCargos(side, id, mes, calculados);
-      } catch (err) {
-        this.logger.warn(
-          `No se pudo calcular el cargo de ${mes} (${side} ${id}): ${(err as Error).message}`,
-        );
-        advertencias.push(
-          `No se pudo calcular ${nombreMes(mes)}: ${(err as Error).message}`,
-        );
-      }
+    // Cada mes es independiente (su propio cargo): se calculan de a 4, no uno detrás de otro.
+    const meses = mesesCerrados(mesInicio, hoyArgentina());
+    for (let i = 0; i < meses.length; i += 4) {
+      await Promise.all(
+        meses
+          .slice(i, i + 4)
+          .map((mes) => this.generarCargoDelMes(side, id, mes, advertencias)),
+      );
     }
     return advertencias;
+  }
+
+  private async generarCargoDelMes(
+    side: CcSide,
+    id: string,
+    mes: string,
+    advertencias: string[],
+  ) {
+    try {
+      let calculados: CargoCalculado[];
+      if (side === 'cliente') {
+        const [r, entidad, reintegros] = await Promise.all([
+          this.facturacion.calcular(mes),
+          this.clientes.findOneByOrFail({ id }),
+          this.reintegrosDelMes(mes),
+        ]);
+        calculados = this.calcularCargosCliente(entidad, r, reintegros.get(id) ?? []);
+      } else {
+        const { desde, hasta } = rangoMes(mes);
+        const [colaborador, entradas, overrides] = await Promise.all([
+          this.colaboradores.findOneByOrFail({ id }),
+          this.horas.find({
+            where: { collaboratorId: id, date: Between(desde, hasta) },
+          }),
+          this.tarifas.findBy({ collaboratorId: id }),
+        ]);
+        calculados = this.calcularCargosColaborador(
+          colaborador,
+          entradas,
+          overrides,
+        );
+      }
+      await this.aplicarCargos(side, id, mes, calculados);
+    } catch (err) {
+      this.logger.warn(
+        `No se pudo calcular el cargo de ${mes} (${side} ${id}): ${(err as Error).message}`,
+      );
+      advertencias.push(
+        `No se pudo calcular ${nombreMes(mes)}: ${(err as Error).message}`,
+      );
+    }
   }
 
   /**
