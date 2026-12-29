@@ -21,3 +21,10 @@ export interface LoginResult {
   expiresIn: string;
   user: AuthenticatedUser;
 }
+
+/** Contraseña bien, pero la persona tiene verificación en dos pasos: falta el código. */
+export interface LoginTwoFactorRequired {
+  twoFactorRequired: true;
+  /** Paso intermedio firmado, vale 5 minutos. Se manda con el código a /auth/login/2fa. */
+  challenge: string;
+}

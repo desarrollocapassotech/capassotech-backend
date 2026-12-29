@@ -46,10 +46,12 @@ import { TicketMessageEntity } from './ticket-message.entity';
 import { TicketStateEntity } from './ticket-state.entity';
 import { VacationEntity } from './vacation.entity';
 import { McpClientEntity, McpConnectionEntity } from './mcp.entity';
+import { UserTwoFactorEntity } from './user-two-factor.entity';
 import { DeliverableReminderEntity } from './deliverable-reminder.entity';
 
 export * from './app-user.entity';
 export * from './mcp.entity';
+export * from './user-two-factor.entity';
 export * from './birthday-reminder.entity';
 export * from './client-functional-analyst.entity';
 export * from './client-hours-alert.entity';
@@ -142,4 +144,5 @@ export const entities = [
   TicketDependencyEntity,
   TicketLabelEntity,
   TicketCriteriaEntity,
+  UserTwoFactorEntity,
 ];

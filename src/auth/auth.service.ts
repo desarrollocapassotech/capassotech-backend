@@ -10,7 +10,8 @@ import { ClientEntity, CollaboratorEntity } from '../database/entities';
 import { mapIdentityToolkitError } from './auth-error.util';
 import { FIREBASE_ADMIN } from './firebase-admin.provider';
 import { IdentityToolkitClient, IdentityToolkitException } from './identity-toolkit.client';
-import { AuthenticatedUser, LoginResult, UserRole } from './auth.types';
+import { AuthenticatedUser, LoginResult, LoginTwoFactorRequired, UserRole } from './auth.types';
+import { DosPasosService } from './dos-pasos/dos-pasos.service';
 
 @Injectable()
 export class AuthService {
@@ -19,6 +20,7 @@ export class AuthService {
   constructor(
     @Inject(FIREBASE_ADMIN) private readonly firebaseApp: App,
     private readonly identityToolkit: IdentityToolkitClient,
+    private readonly dosPasos: DosPasosService,
     @InjectRepository(CollaboratorEntity)
     private readonly collaboratorRepository: Repository<CollaboratorEntity>,
     @InjectRepository(ClientEntity)
@@ -27,7 +29,7 @@ export class AuthService {
     this.firestore = getFirestore(firebaseApp);
   }
 
-  async login(email: string, password: string): Promise<LoginResult> {
+  async login(email: string, password: string): Promise<LoginResult | LoginTwoFactorRequired> {
     let result: Awaited<ReturnType<IdentityToolkitClient['signInWithPassword']>>;
     try {
       result = await this.identityToolkit.signInWithPassword(email, password);
@@ -37,6 +39,11 @@ export class AuthService {
       throw new UnauthorizedException('Email o contraseña incorrectos');
     }
 
+    // Con verificación en dos pasos, la sesión de la contraseña se descarta: se abre otra con el código.
+    if (await this.dosPasos.tieneActiva(result.localId)) {
+      return { twoFactorRequired: true, challenge: this.dosPasos.desafio(result.localId, result.email) };
+    }
+
     const user = await this.resolveUserProfile(result.localId, result.email);
     return {
       idToken: result.idToken,
@@ -44,6 +51,12 @@ export class AuthService {
       expiresIn: result.expiresIn,
       user,
     };
+  }
+
+  async loginTwoFactor(challenge: string, code: string): Promise<LoginResult> {
+    const { uid, email, sesion } = await this.dosPasos.completarLogin(challenge, code);
+    const user = await this.resolveUserProfile(uid, email);
+    return { ...sesion, user };
   }
 
   async refresh(refreshToken: string) {

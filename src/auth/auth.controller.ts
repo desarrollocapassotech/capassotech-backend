@@ -1,4 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, Post, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
+import { Limitador } from '../mcp/mcp';
 import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { AuthenticatedRequest, FirebaseAuthGuard } from './guards/firebase-auth.guard';
@@ -7,6 +9,14 @@ interface LoginDto {
   email: string;
   password: string;
 }
+
+interface LoginTwoFactorDto {
+  challenge: string;
+  code: string;
+}
+
+/** Segundo paso del login, por IP (además del límite por persona del servicio). */
+const intentosPorIp = new Limitador(30, 5 * 60 * 1000);
 
 interface RefreshTokenDto {
   refreshToken: string;
@@ -30,6 +40,22 @@ export class AuthController {
       throw new BadRequestException('Email y contraseña son obligatorios.');
     }
     return this.authService.login(body.email.trim(), body.password);
+  }
+
+  @Post('login/2fa')
+  @HttpCode(200)
+  loginTwoFactor(@Body() body: LoginTwoFactorDto, @Req() req: Request) {
+    if (!body?.challenge || !body?.code) {
+      throw new BadRequestException('Falta el código.');
+    }
+    const ip = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() || req.ip || 'sin-ip';
+    if (intentosPorIp.permitir(ip) !== true) {
+      throw new HttpException(
+        { code: 'auth/too-many-requests', message: 'Demasiados intentos. Probá de nuevo en unos minutos.' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    return this.authService.loginTwoFactor(body.challenge, String(body.code));
   }
 
   @Post('refresh-token')

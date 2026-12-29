@@ -64,6 +64,26 @@ backend.
    backend (fuera de los scripts de migración, que son de un solo uso). Ver la
    sección "Estado de Firestore" para el detalle de qué tan seguido se dispara hoy.
 
+### Verificación en dos pasos (opcional, por usuario)
+
+Código de una app de autenticación (TOTP, `src/auth/dos-pasos/`), activable desde el perfil.
+
+- Tabla `tracker.user_two_factor` (migración `AddUserTwoFactor`): la clave va cifrada
+  (AES-256-GCM) y los códigos de respaldo hasheados.
+- Login: si la persona la tiene, `POST /auth/login` no devuelve tokens sino
+  `{ twoFactorRequired, challenge }` (firmado, 5 minutos). `POST /auth/login/2fa`
+  con `{ challenge, code }` valida el código de la app o uno de respaldo y abre la
+  sesión con un **custom token** de Firebase.
+- Al activarla se le pone el claim `dosPasosActiva` al usuario en Firebase. Con ese
+  claim, `FirebaseAuthGuard` solo acepta tokens de sesiones abiertas con custom token
+  (`sign_in_provider: custom`): un login con solo la contraseña directo contra
+  Firebase no pasa.
+- Un código no sirve dos veces, y hay un límite de intentos por persona y por IP.
+- El admin la resetea desde la edición del colaborador o cliente
+  (`DELETE /auth/2fa/accounts/:tipo/:id`).
+- Las conexiones de Claude (MCP) usan sus propios tokens: no cambian. Para conectar
+  una nueva hay que tener la sesión abierta en el tracker, que ya pasó el código.
+
 ## Permisos por campo (colaboradores y clientes)
 
 `CollaboratorsService` y `ClientsService` comparten el mismo patrón
@@ -174,6 +194,7 @@ Ver [`.env.example`](../.env.example). Resumen:
 | `FIREBASE_PROJECT_ID` | |
 | `FIREBASE_STORAGE_BUCKET` | Bucket de Firebase Storage para fotos de perfil. |
 | `FIREBASE_SERVICE_ACCOUNT_PATH` | Ruta al JSON de la service account del Admin SDK (no se commitea). |
+| `TWO_FACTOR_SECRET` | Opcional. Clave para cifrar las claves de la verificación en dos pasos. Si no está, sale de la clave privada de la service account; si se rota la service account sin esta variable, hay que resetear el 2FA de quienes lo tengan. |
 | `GOOGLE_SHEETS_TIME_ENTRIES_WEBHOOK_URL` | Webhook de Apps Script para el reporting de horas. Si falta, `TimeEntriesService` simplemente no lo dispara (no rompe la carga de horas). |
 | `BIRTHDAY_REMINDERS_ENABLED` | `true`/`false`: si se mandan los avisos de cumpleaños (3, 2, 1 días antes y el mismo día, a admin y contable). Si no está, solo se mandan en el deploy de `main` en Render (`RENDER_GIT_BRANCH`), para que QA, que tiene una copia de los colaboradores, no los duplique. |
 | `VACATION_EMAILS_ENABLED` | `true`/`false`: si se mandan los emails de vacaciones al equipo de quien las carga (al cargarlas, una semana antes y si las cancela). Si no está, igual que el de cumpleaños: solo en el deploy de `main` en Render. Las vacaciones se guardan igual. |

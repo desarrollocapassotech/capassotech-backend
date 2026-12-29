@@ -49,6 +49,11 @@ export class IdentityToolkitClient {
     });
   }
 
+  // Abre la sesión de quien pasó la verificación en dos pasos (ver dos-pasos.service.ts).
+  async signInWithCustomToken(token: string): Promise<{ idToken: string; refreshToken: string; expiresIn: string }> {
+    return this.post('accounts:signInWithCustomToken', { token, returnSecureToken: true });
+  }
+
   async sendPasswordResetEmail(email: string): Promise<void> {
     await this.post(
       'accounts:sendOobCode',
