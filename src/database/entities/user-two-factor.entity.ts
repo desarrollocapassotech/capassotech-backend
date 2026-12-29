@@ -1,4 +1,10 @@
-import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  PrimaryColumn,
+  UpdateDateColumn,
+} from 'typeorm';
 
 // tracker.user_two_factor: la verificación en dos pasos (app de autenticación) de cada usuario,
 // por UID de Firebase. Si no hay fila, no la tiene. La clave va cifrada y los códigos de respaldo
@@ -19,7 +25,12 @@ export class UserTwoFactorEntity {
   @Column({ name: 'enabled_at', type: 'timestamptz', nullable: true })
   enabledAt: Date | null;
 
-  @Column({ name: 'backup_codes', type: 'text', array: true, default: () => "'{}'" })
+  @Column({
+    name: 'backup_codes',
+    type: 'text',
+    array: true,
+    default: () => "'{}'",
+  })
   backupCodes: string[];
 
   /** El último paso de 30 s usado: un código no sirve dos veces. bigint llega como string. */

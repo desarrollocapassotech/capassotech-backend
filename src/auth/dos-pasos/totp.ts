@@ -1,4 +1,10 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from 'crypto';
 
 // Funciones puras de la verificación en dos pasos: códigos TOTP (RFC 6238, los de Google
 // Authenticator, Authy, 1Password, etc.) y códigos de respaldo. Sin dependencias.
@@ -56,7 +62,11 @@ export function pasoActual(ahoraMs = Date.now()): number {
 }
 
 /** El código de un paso (HOTP con el contador = paso). */
-export function codigoDelPaso(clave: Buffer, paso: number, digitos = TOTP.digitos): string {
+export function codigoDelPaso(
+  clave: Buffer,
+  paso: number,
+  digitos = TOTP.digitos,
+): string {
   const contador = Buffer.alloc(8);
   contador.writeBigUInt64BE(BigInt(paso));
   const hmac = createHmac('sha1', clave).update(contador).digest();
@@ -93,7 +103,11 @@ export function verificarCodigo(
 }
 
 /** El enlace que leen las apps de autenticación desde el QR. */
-export function enlaceOtpauth(claveBase32: string, cuenta: string, emisor = 'CapassoTech'): string {
+export function enlaceOtpauth(
+  claveBase32: string,
+  cuenta: string,
+  emisor = 'CapassoTech',
+): string {
   const etiqueta = encodeURIComponent(`${emisor}:${cuenta}`);
   const params = new URLSearchParams({
     secret: claveBase32,
@@ -112,10 +126,13 @@ export const CANTIDAD_CODIGOS_RESPALDO = 10;
 const ALFABETO_RESPALDO = 'abcdefghjkmnpqrstuvwxyz23456789';
 
 /** Códigos tipo "k7m2-x9qa", para mostrar una sola vez. */
-export function nuevosCodigosRespaldo(cantidad = CANTIDAD_CODIGOS_RESPALDO): string[] {
+export function nuevosCodigosRespaldo(
+  cantidad = CANTIDAD_CODIGOS_RESPALDO,
+): string[] {
   return Array.from({ length: cantidad }, () => {
     let c = '';
-    for (let i = 0; i < 8; i++) c += ALFABETO_RESPALDO[randomInt(ALFABETO_RESPALDO.length)];
+    for (let i = 0; i < 8; i++)
+      c += ALFABETO_RESPALDO[randomInt(ALFABETO_RESPALDO.length)];
     return `${c.slice(0, 4)}-${c.slice(4)}`;
   });
 }
@@ -126,7 +143,9 @@ export function normalizarCodigoRespaldo(codigo: string): string {
 
 /** Se guardan hasheados: con la base sola no se pueden usar. */
 export function hashCodigoRespaldo(codigo: string): string {
-  return createHash('sha256').update(`respaldo:${normalizarCodigoRespaldo(codigo)}`).digest('hex');
+  return createHash('sha256')
+    .update(`respaldo:${normalizarCodigoRespaldo(codigo)}`)
+    .digest('hex');
 }
 
 export function pareceCodigoRespaldo(codigo: string): boolean {

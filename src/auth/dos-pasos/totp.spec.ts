@@ -17,14 +17,22 @@ const CLAVE_RFC = Buffer.from('12345678901234567890');
 describe('TOTP', () => {
   it('da los códigos del RFC 6238', () => {
     expect(codigoDelPaso(CLAVE_RFC, Math.floor(59 / 30), 8)).toBe('94287082');
-    expect(codigoDelPaso(CLAVE_RFC, Math.floor(1111111109 / 30), 8)).toBe('07081804');
-    expect(codigoDelPaso(CLAVE_RFC, Math.floor(1234567890 / 30), 8)).toBe('89005924');
-    expect(codigoDelPaso(CLAVE_RFC, Math.floor(20000000000 / 30), 8)).toBe('65353130');
+    expect(codigoDelPaso(CLAVE_RFC, Math.floor(1111111109 / 30), 8)).toBe(
+      '07081804',
+    );
+    expect(codigoDelPaso(CLAVE_RFC, Math.floor(1234567890 / 30), 8)).toBe(
+      '89005924',
+    );
+    expect(codigoDelPaso(CLAVE_RFC, Math.floor(20000000000 / 30), 8)).toBe(
+      '65353130',
+    );
   });
 
   it('base32 va y vuelve', () => {
     expect(base32(CLAVE_RFC)).toBe('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
-    expect(desdeBase32('gezd gnbv gy3t qojq gezd gnbv gy3t qojq').equals(CLAVE_RFC)).toBe(true);
+    expect(
+      desdeBase32('gezd gnbv gy3t qojq gezd gnbv gy3t qojq').equals(CLAVE_RFC),
+    ).toBe(true);
     expect(desdeBase32(nuevaClave())).toHaveLength(20);
   });
 
@@ -43,7 +51,9 @@ describe('TOTP', () => {
 
   it('arma el enlace para el QR', () => {
     const e = enlaceOtpauth('ABC', 'ana@capasso.tech');
-    expect(e.startsWith('otpauth://totp/CapassoTech%3Aana%40capasso.tech?')).toBe(true);
+    expect(
+      e.startsWith('otpauth://totp/CapassoTech%3Aana%40capasso.tech?'),
+    ).toBe(true);
     expect(e).toContain('secret=ABC');
     expect(e).toContain('issuer=CapassoTech');
   });
@@ -56,7 +66,9 @@ describe('códigos de respaldo', () => {
     for (const c of codigos) expect(c).toMatch(/^[a-z2-9]{4}-[a-z2-9]{4}$/);
     const c = codigos[0];
     expect(pareceCodigoRespaldo(c)).toBe(true);
-    expect(hashCodigoRespaldo(c.replace('-', '').toUpperCase())).toBe(hashCodigoRespaldo(c));
+    expect(hashCodigoRespaldo(c.replace('-', '').toUpperCase())).toBe(
+      hashCodigoRespaldo(c),
+    );
     expect(pareceCodigoRespaldo('123456')).toBe(false);
   });
 });
@@ -73,10 +85,14 @@ describe('Cifrador', () => {
 
   it('firma con vencimiento y rechaza lo tocado', () => {
     const token = cifrador.firmar({ uid: 'u1', venceMs: 2000 });
-    expect(cifrador.leerFirmado<{ uid: string; venceMs: number }>(token, 1000)?.uid).toBe('u1');
+    expect(
+      cifrador.leerFirmado<{ uid: string; venceMs: number }>(token, 1000)?.uid,
+    ).toBe('u1');
     expect(cifrador.leerFirmado(token, 3000)).toBeNull();
     const [cuerpo, firma] = token.split('.');
-    const otro = Buffer.from(JSON.stringify({ uid: 'u2', venceMs: 2000 })).toString('base64url');
+    const otro = Buffer.from(
+      JSON.stringify({ uid: 'u2', venceMs: 2000 }),
+    ).toString('base64url');
     expect(cifrador.leerFirmado(`${otro}.${firma}`, 1000)).toBeNull();
     expect(cifrador.leerFirmado(`${cuerpo}.x`, 1000)).toBeNull();
     expect(new Cifrador('otra').leerFirmado(token, 1000)).toBeNull();

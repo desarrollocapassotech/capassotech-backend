@@ -1,7 +1,19 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { CurrentUser } from '../decorators/current-user.decorator';
 import { Roles } from '../decorators/roles.decorator';
-import { AuthenticatedRequest, FirebaseAuthGuard } from '../guards/firebase-auth.guard';
+import {
+  AuthenticatedRequest,
+  FirebaseAuthGuard,
+} from '../guards/firebase-auth.guard';
 import { RolesGuard } from '../guards/roles.guard';
 import { UserRole } from '../auth.types';
 import { DosPasosService } from './dos-pasos.service';
@@ -56,7 +68,9 @@ export class DosPasosController {
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN)
   async estadoDeCuenta(@Param('type') tipo: string, @Param('id') id: string) {
-    const { activa, desde } = await this.dosPasos.estado(await this.dosPasos.uidDeCuenta(tipo, id));
+    const { activa, desde } = await this.dosPasos.estado(
+      await this.dosPasos.uidDeCuenta(tipo, id),
+    );
     return { activa, desde };
   }
 

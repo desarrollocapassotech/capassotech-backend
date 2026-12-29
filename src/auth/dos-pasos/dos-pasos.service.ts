@@ -17,7 +17,11 @@ import * as path from 'path';
 import type { App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { Repository } from 'typeorm';
-import { ClientEntity, CollaboratorEntity, UserTwoFactorEntity } from '../../database/entities';
+import {
+  ClientEntity,
+  CollaboratorEntity,
+  UserTwoFactorEntity,
+} from '../../database/entities';
 import { Limitador } from '../../mcp/mcp';
 import { FIREBASE_ADMIN } from '../firebase-admin.provider';
 import { IdentityToolkitClient } from '../identity-toolkit.client';
@@ -89,20 +93,30 @@ export class DosPasosService {
     const propia = config.get<string>('TWO_FACTOR_SECRET');
     if (propia) return new Cifrador(propia);
     try {
-      const relativa = config.get<string>('FIREBASE_SERVICE_ACCOUNT_PATH') ?? 'firebase-service-account.json';
-      const ruta = path.isAbsolute(relativa) ? relativa : path.join(process.cwd(), relativa);
-      const cuenta = JSON.parse(readFileSync(ruta, 'utf8')) as { private_key?: string };
+      const relativa =
+        config.get<string>('FIREBASE_SERVICE_ACCOUNT_PATH') ??
+        'firebase-service-account.json';
+      const ruta = path.isAbsolute(relativa)
+        ? relativa
+        : path.join(process.cwd(), relativa);
+      const cuenta = JSON.parse(readFileSync(ruta, 'utf8')) as {
+        private_key?: string;
+      };
       if (cuenta.private_key) return new Cifrador(cuenta.private_key);
     } catch {
       // sin cuenta de servicio legible: el 2FA queda apagado y el login sigue igual
     }
-    this.logger.warn('Verificación en dos pasos sin clave del servidor: no se puede activar.');
+    this.logger.warn(
+      'Verificación en dos pasos sin clave del servidor: no se puede activar.',
+    );
     return null;
   }
 
   private get cifra(): Cifrador {
     if (!this.cifrador) {
-      throw new ServiceUnavailableException('La verificación en dos pasos no está disponible en este servidor.');
+      throw new ServiceUnavailableException(
+        'La verificación en dos pasos no está disponible en este servidor.',
+      );
     }
     return this.cifrador;
   }
@@ -111,7 +125,10 @@ export class DosPasosService {
     const espera = this.intentos.permitir(uid);
     if (espera !== true) {
       throw new HttpException(
-        { code: 'auth/too-many-requests', message: `Demasiados intentos. Probá de nuevo en ${Math.ceil(espera / 60)} min.` },
+        {
+          code: 'auth/too-many-requests',
+          message: `Demasiados intentos. Probá de nuevo en ${Math.ceil(espera / 60)} min.`,
+        },
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -134,19 +151,27 @@ export class DosPasosService {
 
   async estado(uid: string): Promise<EstadoDosPasos> {
     const f = await this.fila(uid);
-    const activa = !!f?.enabledAt && !!f.secret;
+    if (!f?.enabledAt || !f.secret) {
+      return { activa: false, desde: null, codigosRestantes: 0 };
+    }
     return {
-      activa,
-      desde: activa ? f!.enabledAt!.toISOString() : null,
-      codigosRestantes: activa ? f!.backupCodes.length : 0,
+      activa: true,
+      desde: f.enabledAt.toISOString(),
+      codigosRestantes: f.backupCodes.length,
     };
   }
 
   /** Paso 1: clave nueva para el QR. Queda pendiente hasta confirmarla con un código. */
-  async empezar(uid: string, email: string): Promise<{ clave: string; enlace: string }> {
+  async empezar(
+    uid: string,
+    email: string,
+  ): Promise<{ clave: string; enlace: string }> {
     const cifra = this.cifra;
     const actual = await this.fila(uid);
-    if (actual?.enabledAt) throw new BadRequestException('Ya tenés la verificación en dos pasos activa.');
+    if (actual?.enabledAt)
+      throw new BadRequestException(
+        'Ya tenés la verificación en dos pasos activa.',
+      );
     const clave = nuevaClave();
     await this.repo.save({
       userId: uid,
@@ -160,7 +185,10 @@ export class DosPasosService {
   }
 
   /** Paso 2: el código de la app confirma la clave. Devuelve los códigos de respaldo y una sesión nueva. */
-  async activar(uid: string, codigo: string): Promise<{ codigosRespaldo: string[]; sesion: SesionFirebase }> {
+  async activar(
+    uid: string,
+    codigo: string,
+  ): Promise<{ codigosRespaldo: string[]; sesion: SesionFirebase }> {
     const cifra = this.cifra;
     this.frenar(uid);
     const f = await this.fila(uid);
@@ -169,7 +197,11 @@ export class DosPasosService {
     }
     const clave = cifra.descifrar(f.pendingSecret);
     const paso = verificarCodigo(clave, String(codigo ?? ''), null);
-    if (paso === null) throw new BadRequestException({ code: 'auth/2fa-invalid-code', message: 'Código incorrecto.' });
+    if (paso === null)
+      throw new BadRequestException({
+        code: 'auth/2fa-invalid-code',
+        message: 'Código incorrecto.',
+      });
 
     const codigos = nuevosCodigosRespaldo();
     // Primero el claim: si falla, no queda activa a medias (sin claim el login directo a Firebase pasaría).
@@ -198,42 +230,71 @@ export class DosPasosService {
     this.frenar(uid);
     const f = await this.filaActiva(uid);
     if (!(await this.consumirCodigo(f, codigo))) {
-      throw new BadRequestException({ code: 'auth/2fa-invalid-code', message: 'Código incorrecto.' });
+      throw new BadRequestException({
+        code: 'auth/2fa-invalid-code',
+        message: 'Código incorrecto.',
+      });
     }
     await this.apagar(uid);
   }
 
-  async nuevosCodigos(uid: string, codigo: string): Promise<{ codigosRespaldo: string[] }> {
+  async nuevosCodigos(
+    uid: string,
+    codigo: string,
+  ): Promise<{ codigosRespaldo: string[] }> {
     this.frenar(uid);
     const f = await this.filaActiva(uid);
     if (!(await this.consumirCodigo(f, codigo))) {
-      throw new BadRequestException({ code: 'auth/2fa-invalid-code', message: 'Código incorrecto.' });
+      throw new BadRequestException({
+        code: 'auth/2fa-invalid-code',
+        message: 'Código incorrecto.',
+      });
     }
     const codigos = nuevosCodigosRespaldo();
-    await this.repo.update({ userId: uid }, { backupCodes: codigos.map(hashCodigoRespaldo) });
+    await this.repo.update(
+      { userId: uid },
+      { backupCodes: codigos.map(hashCodigoRespaldo) },
+    );
     return { codigosRespaldo: codigos };
   }
 
   /** Login, contraseña bien: el paso intermedio firmado que se cambia por la sesión con el código. */
   desafio(uid: string, email: string): string {
-    const datos: Desafio = { uid, email, venceMs: Date.now() + DURACION_DESAFIO_MS, n: randomBytes(8).toString('hex') };
+    const datos: Desafio = {
+      uid,
+      email,
+      venceMs: Date.now() + DURACION_DESAFIO_MS,
+      n: randomBytes(8).toString('hex'),
+    };
     return this.cifra.firmar(datos);
   }
 
   /** Login, segundo paso. Devuelve la sesión y a quién es. */
-  async completarLogin(desafio: string, codigo: string): Promise<{ uid: string; email: string; sesion: SesionFirebase }> {
+  async completarLogin(
+    desafio: string,
+    codigo: string,
+  ): Promise<{ uid: string; email: string; sesion: SesionFirebase }> {
     const datos = this.cifra.leerFirmado<Desafio>(desafio);
     if (!datos?.uid) {
-      throw new UnauthorizedException({ code: 'auth/2fa-expired', message: 'Pasó mucho tiempo. Volvé a ingresar tu contraseña.' });
+      throw new UnauthorizedException({
+        code: 'auth/2fa-expired',
+        message: 'Pasó mucho tiempo. Volvé a ingresar tu contraseña.',
+      });
     }
     this.frenar(datos.uid);
     const f = await this.fila(datos.uid);
     if (!f?.enabledAt || !f.secret) {
       // Se la resetearon en el medio: que vuelva a entrar con la contraseña.
-      throw new UnauthorizedException({ code: 'auth/2fa-expired', message: 'Volvé a ingresar tu contraseña.' });
+      throw new UnauthorizedException({
+        code: 'auth/2fa-expired',
+        message: 'Volvé a ingresar tu contraseña.',
+      });
     }
     if (!(await this.consumirCodigo(f, codigo))) {
-      throw new UnauthorizedException({ code: 'auth/2fa-invalid-code', message: 'Código incorrecto.' });
+      throw new UnauthorizedException({
+        code: 'auth/2fa-invalid-code',
+        message: 'Código incorrecto.',
+      });
     }
     const sesion = await this.sesionVerificada(datos.uid);
     return { uid: datos.uid, email: datos.email, sesion };
@@ -249,7 +310,8 @@ export class DosPasosService {
           ? await this.clientes.findOneBy({ id })
           : null;
     if (!cuenta) throw new NotFoundException('No se encontró la cuenta.');
-    if (!cuenta.userId) throw new BadRequestException('Esta cuenta no tiene acceso al tracker.');
+    if (!cuenta.userId)
+      throw new BadRequestException('Esta cuenta no tiene acceso al tracker.');
     return cuenta.userId;
   }
 
@@ -261,7 +323,10 @@ export class DosPasosService {
 
   private async filaActiva(uid: string): Promise<UserTwoFactorEntity> {
     const f = await this.fila(uid);
-    if (!f?.enabledAt || !f.secret) throw new BadRequestException('No tenés la verificación en dos pasos activa.');
+    if (!f?.enabledAt || !f.secret)
+      throw new BadRequestException(
+        'No tenés la verificación en dos pasos activa.',
+      );
     return f;
   }
 
@@ -269,17 +334,27 @@ export class DosPasosService {
    * Un código de la app (6 números) o uno de respaldo. Se marca como usado en la misma consulta que
    * lo valida, así dos pedidos al mismo tiempo no pueden usar el mismo código.
    */
-  private async consumirCodigo(f: UserTwoFactorEntity, codigo: string): Promise<boolean> {
+  private async consumirCodigo(
+    f: UserTwoFactorEntity,
+    codigo: string,
+  ): Promise<boolean> {
     const texto = String(codigo ?? '').trim();
     if (/^\d{6}$/.test(texto.replace(/\s/g, ''))) {
       const ultimo = f.lastUsedStep === null ? null : Number(f.lastUsedStep);
-      const paso = verificarCodigo(this.cifra.descifrar(f.secret!), texto, ultimo);
+      const paso = verificarCodigo(
+        this.cifra.descifrar(f.secret!),
+        texto,
+        ultimo,
+      );
       if (paso === null) return false;
       const r = await this.repo
         .createQueryBuilder()
         .update(UserTwoFactorEntity)
         .set({ lastUsedStep: String(paso) })
-        .where('user_id = :uid AND (last_used_step IS NULL OR last_used_step < :paso)', { uid: f.userId, paso })
+        .where(
+          'user_id = :uid AND (last_used_step IS NULL OR last_used_step < :paso)',
+          { uid: f.userId, paso },
+        )
         .execute();
       return (r.affected ?? 0) > 0;
     }
@@ -289,7 +364,10 @@ export class DosPasosService {
         .createQueryBuilder()
         .update(UserTwoFactorEntity)
         .set({ backupCodes: () => 'array_remove(backup_codes, :hash)' })
-        .where('user_id = :uid AND :hash = ANY(backup_codes)', { uid: f.userId, hash })
+        .where('user_id = :uid AND :hash = ANY(backup_codes)', {
+          uid: f.userId,
+          hash,
+        })
         .execute();
       return (r.affected ?? 0) > 0;
     }
@@ -316,8 +394,14 @@ export class DosPasosService {
 
   /** Una sesión de Firebase abierta con custom token: la marca de que pasó el código. */
   private async sesionVerificada(uid: string): Promise<SesionFirebase> {
-    const token = await getAuth(this.firebaseApp).createCustomToken(uid, { dosPasos: true });
+    const token = await getAuth(this.firebaseApp).createCustomToken(uid, {
+      dosPasos: true,
+    });
     const r = await this.identityToolkit.signInWithCustomToken(token);
-    return { idToken: r.idToken, refreshToken: r.refreshToken, expiresIn: r.expiresIn };
+    return {
+      idToken: r.idToken,
+      refreshToken: r.refreshToken,
+      expiresIn: r.expiresIn,
+    };
   }
 }
