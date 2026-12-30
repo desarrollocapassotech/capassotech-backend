@@ -367,11 +367,14 @@ export class TicketeraService {
    * Lo usa cualquier usuario interno (el controller deja afuera a los clientes), entre o no a Tareas.
    */
   async porCodigo(codigo: string) {
+    // Un código que no es del tracker (de Jira, o mal escrito) es normal mientras se escribe:
+    // responde "no está" sin error, así la consola no se llena de 404.
     const normalizado = normalizarCodigo(codigo);
-    if (!normalizado) throw new NotFoundException('Tarea no encontrada.');
+    if (!normalizado) return { found: false as const };
     const t = await this.tickets.findOneBy({ codigo: normalizado });
-    if (!t) throw new NotFoundException('Tarea no encontrada.');
+    if (!t) return { found: false as const };
     return {
+      found: true as const,
       id: t.id,
       codigo: t.codigo,
       projectId: t.projectId,
