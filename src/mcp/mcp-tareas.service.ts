@@ -288,7 +288,7 @@ export const HERRAMIENTAS = [
         tipoHora: {
           type: 'string',
           description:
-            'feature, internal_bug, external_bug, internal_meeting, external_meeting o support. Preguntalo, no lo supongas.',
+            'feature, internal_bug, external_bug, internal_meeting, external_meeting, support, analysis o testing. Preguntalo, no lo supongas.',
         },
         fecha: { type: 'string', description: 'AAAA-MM-DD (defecto hoy)' },
         comentario: { type: 'string' },

@@ -95,7 +95,9 @@ CREATE TYPE tracker.task_billing_type AS ENUM (
   'external_bug',
   'internal_meeting',
   'external_meeting',
-  'support'
+  'support',
+  'analysis',
+  'testing'
 );
 
 -- utils.ts -> BillableBaseFactorStrategy (dentro de billable_config)
