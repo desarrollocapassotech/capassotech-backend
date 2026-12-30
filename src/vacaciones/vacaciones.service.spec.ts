@@ -422,6 +422,49 @@ describe('VacacionesService', () => {
     );
   });
 
+  it('el aviso trae al equipo de vacaciones hoy o que sale en 7 días, nada más', async () => {
+    const { service } = setup();
+    // Beto ya salió (el 22), Caro sale el 28, Ana (yo) y Fede (otro equipo) no cuentan.
+    await service.crear(
+      'uid-beto',
+      { desde: '2026-12-22', hasta: '2027-01-04' },
+      NOW,
+    );
+    await service.crear(
+      'uid-caro',
+      { desde: '2026-12-28', hasta: '2026-12-31' },
+      NOW,
+    );
+    await service.crear(
+      'uid-ana',
+      { desde: '2026-12-23', hasta: '2026-12-24' },
+      NOW,
+    );
+    await service.crear(
+      'uid-fede',
+      { desde: '2026-12-23', hasta: '2026-12-24' },
+      NOW,
+    );
+    // Dani sale en más de 7 días: todavía no.
+    await service.crear(
+      'uid-dani',
+      { desde: '2027-01-11', hasta: '2027-01-15' },
+      NOW,
+    );
+    await service.esperarEnvios();
+
+    // Martes 22: Beto ya está de vacaciones; Caro sale el lunes 28.
+    const aviso = await service.proximasDelEquipo('uid-ana', enDias(1));
+    expect(aviso.map((v) => [v.colaboradorNombre, v.desde, v.hasta])).toEqual([
+      ['Beto', '2026-12-22', '2027-01-04'],
+      ['Caro', '2026-12-28', '2026-12-31'],
+    ]);
+    // Cuando ya volvieron, no aparecen.
+    expect(await service.proximasDelEquipo('uid-ana', enDias(30))).toEqual([]);
+    // Sin ficha de colaborador, nada.
+    expect(await service.proximasDelEquipo('uid-nadie', NOW)).toEqual([]);
+  });
+
   it('solo se borran las propias que no empezaron, y se avisa la cancelación', async () => {
     const { service, resend } = setup();
     const { vacacion } = await service.crear(

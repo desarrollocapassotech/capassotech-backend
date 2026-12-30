@@ -48,6 +48,12 @@ export class VacacionesController {
     return this.vacacionesService.miEquipo(user.uid);
   }
 
+  // Para el aviso de Registrar horas: su equipo de vacaciones hoy o en los próximos 7 días.
+  @Get('proximas')
+  proximas(@CurrentUser() user: AuthenticatedRequest['user']) {
+    return this.vacacionesService.proximasDelEquipo(user.uid);
+  }
+
   @Post()
   crear(
     @CurrentUser() user: AuthenticatedRequest['user'],
