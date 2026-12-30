@@ -72,6 +72,16 @@ export interface CompaneroDto {
   tieneEmail: boolean;
 }
 
+/** Vacaciones de alguien del equipo que está de vacaciones o sale en los próximos días. */
+export interface AvisoDeVacacionDto {
+  id: string;
+  colaboradorId: string;
+  colaboradorNombre: string;
+  profileImageUrl: string | null;
+  desde: string;
+  hasta: string;
+}
+
 export interface Requester {
   uid: string;
   roles: UserRole[];
@@ -237,6 +247,46 @@ export class VacacionesService {
       proyectos,
       tieneEmail: mailsDeColaborador(colaborador).length > 0,
     }));
+  }
+
+  /**
+   * Para el aviso de Registrar horas: quiénes de su equipo están de vacaciones hoy o salen dentro
+   * de DIAS_AVISO_PREVIO días (los mismos 7 del recordatorio por email). Igual para todos los roles:
+   * admin también ve solo su equipo. Primero los que ya están de vacaciones.
+   */
+  async proximasDelEquipo(
+    uid: string,
+    now: Date = new Date(),
+  ): Promise<AvisoDeVacacionDto[]> {
+    const yo = await this.collaboratorRepository.findOneBy({ userId: uid });
+    if (!yo) return [];
+    const equipo = await this.equipoDe(yo.id);
+    if (equipo.length === 0) return [];
+    const hoy = hoyEnArgentina(now);
+    const vacaciones = await this.vacationRepository.find({
+      where: {
+        collaboratorId: In(equipo.map((c) => c.colaborador.id)),
+        desde: LessThanOrEqual(sumarDias(hoy, DIAS_AVISO_PREVIO)),
+        hasta: MoreThanOrEqual(hoy),
+      },
+    });
+    const porId = new Map(equipo.map((c) => [c.colaborador.id, c.colaborador]));
+    return vacaciones
+      .sort(
+        (a, b) =>
+          a.desde.localeCompare(b.desde) || a.hasta.localeCompare(b.hasta),
+      )
+      .map((v) => {
+        const persona = porId.get(v.collaboratorId);
+        return {
+          id: v.id,
+          colaboradorId: v.collaboratorId,
+          colaboradorNombre: persona?.name ?? '',
+          profileImageUrl: persona?.profileImageUrl ?? null,
+          desde: v.desde,
+          hasta: v.hasta,
+        };
+      });
   }
 
   /** Carga vacaciones propias y le avisa al equipo. Devuelve a quiénes se les avisa. */
