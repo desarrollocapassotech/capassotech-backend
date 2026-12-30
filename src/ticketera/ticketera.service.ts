@@ -381,6 +381,25 @@ export class TicketeraService {
     };
   }
 
+  /**
+   * Para Registrar horas: un comentario breve armado con los commits de la tarea del día de la
+   * carga (o los últimos). Lo pide cualquier usuario interno; sin tarea o sin commits, null.
+   */
+  async sugerenciaPorCodigo(
+    codigo: string,
+    fecha?: string,
+  ): Promise<{ sugerencia: string | null }> {
+    const normalizado = normalizarCodigo(codigo);
+    if (!normalizado) return { sugerencia: null };
+    const t = await this.tickets.findOne({
+      where: { codigo: normalizado },
+      select: { id: true },
+    });
+    if (!t) return { sugerencia: null };
+    const dia = fecha && /^\d{4}-\d{2}-\d{2}$/.test(fecha) ? fecha : undefined;
+    return { sugerencia: await this.github.sugerenciaDeHoras(t.id, dia) };
+  }
+
   /** A quién se le puede asignar un ticket de ese proyecto: colaboradores activos. */
   async asignables(projectId: string, autor: Autor): Promise<Asignable[]> {
     const a = await this.acceso(autor);

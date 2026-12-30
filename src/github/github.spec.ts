@@ -1,6 +1,10 @@
 import { createHmac } from 'crypto';
 import {
   codigosEn,
+  commitsParaLaCarga,
+  fraseDeCommit,
+  sugerenciaDeCommits,
+  MAXIMO_SUGERENCIA,
   firmaValida,
   normalizarRepo,
   primeraLinea,
@@ -77,4 +81,86 @@ describe('firmaValida', () => {
 
 it('primeraLinea', () => {
   expect(primeraLinea('Título\n\ncuerpo')).toBe('Título');
+});
+
+describe('fraseDeCommit', () => {
+  it('saca el tipo, los códigos, los PR y los archivos', () => {
+    expect(
+      fraseDeCommit('feat(CAP-10): actividad y etiquetas en Tareas'),
+    ).toEqual({
+      texto: 'Actividad y etiquetas en Tareas',
+      interna: false,
+    });
+    expect(
+      fraseDeCommit('fix: login con código en `auth.service.ts` (#42)')?.texto,
+    ).toBe('Arreglo: login con código en');
+    expect(fraseDeCommit('[VTO-12] Carrito con descuentos.')?.texto).toBe(
+      'Carrito con descuentos',
+    );
+    expect(
+      fraseDeCommit('Tareas: autoguardado\n\ndetalle técnico')?.texto,
+    ).toBe('Tareas: autoguardado');
+  });
+  it('marca el mantenimiento y descarta merges y mensajes vacíos', () => {
+    expect(fraseDeCommit('chore: bump deps')?.interna).toBe(true);
+    expect(fraseDeCommit('Merge pull request #183 from x/y')).toBeNull();
+    expect(fraseDeCommit('Revert "algo"')).toBeNull();
+    expect(fraseDeCommit('wip')).toBeNull();
+    expect(fraseDeCommit('VTO-12')).toBeNull();
+  });
+});
+
+describe('sugerenciaDeCommits', () => {
+  it('une las frases sin repetir', () => {
+    expect(
+      sugerenciaDeCommits([
+        'feat: pantalla de pagos',
+        'Merge branch develop',
+        'feat: pantalla de pagos',
+        'fix(pagos): el total con descuento',
+        'test: pagos',
+      ]),
+    ).toBe('Pantalla de pagos. Arreglo: el total con descuento.');
+  });
+  it('solo mantenimiento: lo dice en general; nada: null', () => {
+    expect(sugerenciaDeCommits(['chore: lint', 'refactor: x'])).toBe(
+      'Mejoras internas y mantenimiento.',
+    );
+    expect(sugerenciaDeCommits(['Merge x'])).toBeNull();
+    expect(sugerenciaDeCommits([])).toBeNull();
+  });
+  it('no pasa del largo máximo', () => {
+    const largas = Array.from(
+      { length: 10 },
+      (_, i) =>
+        `feat: cambio número ${i} en la pantalla de clientes y proveedores`,
+    );
+    expect(sugerenciaDeCommits(largas)!.length).toBeLessThanOrEqual(
+      MAXIMO_SUGERENCIA,
+    );
+    const una = sugerenciaDeCommits([`feat: ${'palabra '.repeat(60)}`])!;
+    expect(una.length).toBeLessThanOrEqual(MAXIMO_SUGERENCIA);
+    expect(una.endsWith('…')).toBe(true);
+  });
+});
+
+describe('commitsParaLaCarga', () => {
+  const c = (title: string, iso: string) => ({
+    title,
+    occurredAt: new Date(iso),
+  });
+  const commits = [
+    c('b', '2026-12-29T15:00:00Z'),
+    c('a', '2026-12-28T12:00:00Z'),
+    // 30/12 a la 1 de la mañana UTC es todavía 29/12 en Argentina.
+    c('c', '2026-12-30T01:00:00Z'),
+    c('d', '2026-12-31T12:00:00Z'),
+  ];
+  it('los del día de la carga, en hora argentina y en orden', () => {
+    expect(commitsParaLaCarga(commits, '2026-12-29')).toEqual(['b', 'c']);
+  });
+  it('si ese día no hubo, los últimos hasta ese día', () => {
+    expect(commitsParaLaCarga(commits, '2026-12-30')).toEqual(['a', 'b', 'c']);
+    expect(commitsParaLaCarga(commits, '2026-12-01')).toEqual([]);
+  });
 });

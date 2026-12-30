@@ -9,8 +9,10 @@ import {
 } from '../database/entities';
 import {
   codigosEn,
+  commitsParaLaCarga,
   destinoPorPR,
   primeraLinea,
+  sugerenciaDeCommits,
   type DestinoPorPR,
 } from './github';
 
@@ -212,5 +214,22 @@ export class GithubService {
         branch: f.branch,
         occurredAt: f.occurredAt,
       }));
+  }
+
+  /**
+   * Comentario sugerido para cargar horas a la tarea el día `fecha` (AAAA-MM-DD), armado con sus
+   * commits. Null si no hay commits que digan algo.
+   */
+  async sugerenciaDeHoras(
+    ticketId: string,
+    fecha?: string,
+  ): Promise<string | null> {
+    const commits = await this.eventos.find({
+      where: { ticketId, kind: 'commit' },
+      select: { title: true, occurredAt: true },
+      order: { occurredAt: 'DESC' },
+      take: 200,
+    });
+    return sugerenciaDeCommits(commitsParaLaCarga(commits, fecha));
   }
 }
