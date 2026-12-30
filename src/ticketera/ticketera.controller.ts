@@ -70,6 +70,13 @@ export class TicketeraController {
     return this.ticketera.porCodigo(codigo);
   }
 
+  /** Comentario sugerido para Registrar horas, con los commits de la tarea del día de la carga. */
+  @Get('codigo/:codigo/sugerencia')
+  @Roles(...ROLES_INTERNOS)
+  sugerencia(@Param('codigo') codigo: string, @Query('fecha') fecha?: string) {
+    return this.ticketera.sugerenciaPorCodigo(codigo, fecha);
+  }
+
   /** Imagen para la descripción o un comentario. */
   @Post('imagenes')
   @UseInterceptors(
